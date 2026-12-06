@@ -114,3 +114,58 @@ Effects for vocal layers. Put one on each layer track, pick its **role** (Double
 - **Beat:** drag the beat file onto POSSESSION (or LOAD BEAT) and presets adapt to it.
 - **Lead vocal:** route the lead into POSSESSION's sidechain (same routing as FILIPINA RAGE). The layer ducks while the lead sings, spreads wider around it (**Bloom**), and the ghost tail fills the gaps when the lead stops.
 - **REGEN / lock / MORE LIKE THIS** work like MIME. Presets are level-matched so you can compare them fairly.
+
+---
+
+# BLOWN OUT
+
+**Distortion for the beat itself.** It listens to your beat, finds the 808, the kick and the tempo, then distorts just the **808**, just the **kicks**, or the **full beat**, using presets built around underground rap sounds.
+
+## Setup (FL Studio)
+1. Download `BLOWN-OUT.vst3` from the latest Release and drag it into `C:\Program Files\Common Files\VST3\`, then rescan.
+2. Put BLOWN OUT on your **beat's** mixer track (or the master, if the beat is one bounced file). No sidechain needed. It hears whatever is on its own track.
+3. Play a part of the beat with the 808 and drums in it and hit **LISTEN**. After 8 seconds of audio it shows the 808's note, the BPM and how bright or dark the beat is. It also tunes its band to your 808 and kick and marks the presets that fit with **FITS**.
+4. Pick **808**, **KICK** or **FULL BEAT**, then click a preset.
+
+## What to distort
+| | |
+|---|---|
+| **808** | Only the low end gets distorted. Hats, melody and snare stay clean. **Spare Kick** keeps the kick clean too. |
+| **KICK** | A short burst of distortion on every kick hit, nothing else. **Kick Length** sets how long; **Sensitivity** sets how many hits it catches. Too high and it starts firing on 808 notes. |
+| **FULL BEAT** | The whole beat goes through it. **Sub Keep** stops the low end turning to mush. |
+
+## Presets
+| Preset | Lane | Sound |
+|---|---|---|
+| RAGE BLOWN | Ken Carson / Whole Lotta Red | Hard-clipped 808 with clean sub underneath |
+| OPIUM FUZZ | Destroy Lonely / Homixide Gang | Thick, dark fuzz |
+| HAUNTED MOUND | Sematary / Haunted Mound | Clipped + crushed + folded, cursed-tape grime |
+| PLUGG WARMTH | pluggnb / plugg | Soft tube glow, louder without sounding distorted |
+| MEMPHIS TAPE | 90s Memphis / SpaceGhostPurrp | Worn cassette, dusty and dark |
+| DRIFT PHONK | drift phonk | Blown phone-speaker 808 with the sub swapped back in |
+| DIGICORE CRUSH | glaive / digicore | Bitcrushed clip, glitchy and bright |
+| HYPERPOP FOLD | 2hollis / hyperpop | Wave-folded metallic overtones |
+| SOUNDCLOUD '17 | 2017 SoundCloud / Ski Mask | Everything in the red |
+| WITCH HOUSE | elusin / Salem | Rectified octave-up snarl, eerie and hollow |
+| DETROIT KNOCK | Detroit | Bright tube grit that cuts through phone speakers |
+| KICK SLAM | underground trap kick crunch | Short hard punch on each kick |
+
+Loading a preset sets the style and sound knobs. If LISTEN found your 808 is already dirty, the drive is pulled back a little; if the 808 is clean, it's pushed a little.
+
+## Knobs
+| | |
+|---|---|
+| **Style** | Tube, Tape, Hard Clip, Fuzz, Fold, Rectify, Blown Speaker, Destroy |
+| **Drive** | How hard it's pushed |
+| **Crush** | Bit and sample-rate reduction |
+| **Sag** | Lopsided distortion: thicker, broken-amp sound |
+| **Tone** | Darker ↔ more fizz and bite |
+| **Sub Keep** | Swaps the distorted sub for the clean one so it still knocks |
+| **Mix / Output** | Distorted vs clean / final volume |
+| **Band Top** | 808 and KICK modes: everything below this gets distorted (LISTEN sets it) |
+| **Auto Gain** | Keeps the distorted part about as loud as the clean part |
+| **Solo Target** | Hear only the part being distorted |
+
+Under the hood: 4x oversampling, a phase-matched crossover so the clean part of the beat stays untouched, and 10 ms of lookahead so the kick detector catches the very first transient. FL compensates for the latency automatically.
+
+Offline test: build with `-DMIME_BUILD_CLI=ON` and run `blown_cli`. It builds a test trap beat, checks the beat read (808 pitch, BPM, 808 vs no 808), and checks that each mode distorts only what it should.

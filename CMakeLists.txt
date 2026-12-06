@@ -198,6 +198,57 @@ target_link_libraries(Possession
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
+# ---------------------------------------------------------------- BLOWN OUT
+juce_add_binary_data(BlownAssets SOURCES
+    Resources/fonts/GrenzeGotisch-SemiBold.ttf
+    Resources/fonts/Michroma-Regular.ttf
+    Resources/fonts/JetBrainsMono-Medium.ttf)
+
+juce_add_plugin(BlownOut
+    COMPANY_NAME "qverbo"
+    COMPANY_WEBSITE "https://github.com/qverbo/mime"
+    BUNDLE_ID com.qverbo.blownout
+    PLUGIN_MANUFACTURER_CODE Qvrb
+    PLUGIN_CODE Blwn
+    PRODUCT_NAME "BLOWN OUT"
+    FORMATS VST3 Standalone
+    IS_SYNTH FALSE
+    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_CATEGORIES Fx Distortion)
+
+target_sources(BlownOut PRIVATE
+    Source/blown/BlownProcessor.cpp
+    Source/blown/BlownEditor.cpp
+    Source/blown/BlownEngine.cpp
+    Source/blown/BlownAnalysis.cpp)
+
+target_compile_definitions(BlownOut PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0)
+
+target_link_libraries(BlownOut
+    PRIVATE
+        BlownAssets
+        juce::juce_audio_utils
+        juce::juce_dsp
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+
+if(MIME_BUILD_CLI)
+    juce_add_console_app(blown_cli PRODUCT_NAME "blown_cli")
+    target_sources(blown_cli PRIVATE tools/blown_cli.cpp Source/blown/BlownEngine.cpp Source/blown/BlownAnalysis.cpp)
+    target_compile_definitions(blown_cli PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(blown_cli PRIVATE juce::juce_audio_formats juce::juce_dsp juce::juce_recommended_config_flags)
+endif()
+
 if(MIME_BUILD_CLI)
     juce_add_console_app(poss_cli PRODUCT_NAME "poss_cli")
     target_sources(poss_cli PRIVATE tools/poss_cli.cpp Source/poss/PossEngine.cpp Source/poss/PossPresets.cpp Source/analysis/BeatAnalyzer.cpp)
