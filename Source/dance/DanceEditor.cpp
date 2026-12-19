@@ -139,14 +139,155 @@ void Scope::paint (juce::Graphics& g)
     g.drawText ("DRUMS", r.reduced (6, 3).toNearestInt(), juce::Justification::bottomRight);
 }
 
+// ------------------------------------------------------------------ beat map
+double BeatMapView::viewSeconds() const
+{
+    const double bpm = proc.beatBpm();
+    return bpm > 0.0 ? 8.0 * 4.0 * 60.0 / bpm : 16.0;   // 8 bars
+}
+
+double BeatMapView::xToTime (float x) const
+{
+    const auto r = laneArea();
+    return viewStart + (x - (float) r.getX()) / (float) juce::jmax (1, r.getWidth()) * viewSeconds();
+}
+
+float BeatMapView::timeToX (double t) const
+{
+    const auto r = laneArea();
+    return (float) r.getX() + (float) ((t - viewStart) / viewSeconds()) * (float) r.getWidth();
+}
+
+void BeatMapView::tick()
+{
+    const double play = proc.playPositionInBeat();
+    const double v = viewSeconds();
+    if (play >= 0.0 && (play < viewStart || play > viewStart + v * 0.92))
+        viewStart = juce::jmax (0.0, play - v * 0.08);
+    repaint();
+}
+
+void BeatMapView::paint (juce::Graphics& g)
+{
+    g.setColour (P::panel);
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+    const auto lane = laneArea(), over = overviewArea();
+    const double len = proc.beatSeconds();
+    g.setFont (juce::Font (juce::FontOptions (12.0f)));
+
+    const bool upload = (int) proc.apvts.getRawParameterValue ("source")->load() == (int) Source::Upload;
+    if (len <= 0.0)
+    {
+        g.setColour (P::dim);
+        g.drawText (proc.isAnalysing() ? "Listening to the whole beat..."
+                                       : (upload ? "Upload a beat to see every kick and 808 here."
+                                                 : "Sidechain mode: hits are detected live as the beat plays. (Upload a beat for a full, editable hit map.)"),
+                    getLocalBounds(), juce::Justification::centred);
+        return;
+    }
+    const auto& hits = proc.getHits();
+
+    // overview: whole song
+    g.setColour (P::line);
+    g.fillRect (over);
+    for (auto& h : hits)
+    {
+        const float x = (float) over.getX() + (float) (h.t / len) * (float) over.getWidth();
+        g.setColour ((h.type & 1) ? P::lime.withAlpha (0.8f) : P::pink.withAlpha (0.8f));
+        g.drawVerticalLine ((int) x, (float) over.getY(), (float) over.getBottom());
+    }
+    {
+        const float x0 = (float) over.getX() + (float) (viewStart / len) * (float) over.getWidth();
+        const float w = (float) (viewSeconds() / len) * (float) over.getWidth();
+        g.setColour (P::text.withAlpha (0.25f));
+        g.drawRect (juce::Rectangle<float> (x0, (float) over.getY() - 1.0f, juce::jmax (2.0f, w), (float) over.getHeight() + 2.0f), 1.0f);
+    }
+
+    // lane: grid
+    g.setColour (P::bg.brighter (0.05f));
+    g.fillRect (lane);
+    const double bpm = proc.beatBpm();
+    if (bpm > 0.0)
+    {
+        const double six = 60.0 / bpm / 4.0;
+        const double g0 = proc.gridSecondsFor (viewStart);
+        for (double t = g0 - six; t < viewStart + viewSeconds(); t += six)
+        {
+            if (t < viewStart) continue;
+            const long long k = (long long) std::llround ((t - proc.gridSecondsFor (0.0)) / six);
+            const bool beat = k % 4 == 0, bar = k % 16 == 0;
+            g.setColour (bar ? P::dim.withAlpha (0.6f) : (beat ? P::line.brighter (0.25f) : P::line));
+            g.drawVerticalLine ((int) timeToX (t), (float) lane.getY(), (float) lane.getBottom());
+        }
+    }
+    // hits
+    for (auto& h : hits)
+    {
+        if (h.t < viewStart - 0.05 || h.t > viewStart + viewSeconds()) continue;
+        const float x = timeToX (h.t);
+        auto r = juce::Rectangle<float> (x - 3.0f, (float) lane.getY() + 3.0f, 7.0f, (float) lane.getHeight() - 6.0f);
+        if ((h.type & 1) && (h.type & 2))
+        {
+            g.setColour (P::lime); g.fillRoundedRectangle (r.withTrimmedBottom (r.getHeight() * 0.5f), 2.0f);
+            g.setColour (P::pink); g.fillRoundedRectangle (r.withTrimmedTop (r.getHeight() * 0.5f), 2.0f);
+        }
+        else { g.setColour ((h.type & 1) ? P::lime : P::pink); g.fillRoundedRectangle (r, 2.0f); }
+        if (h.manual) { g.setColour (P::text); g.drawRoundedRectangle (r.expanded (1.5f), 2.5f, 1.2f); }
+    }
+    // playhead
+    const double play = proc.playPositionInBeat();
+    if (play >= viewStart && play <= viewStart + viewSeconds())
+    {
+        g.setColour (P::text);
+        g.drawVerticalLine ((int) timeToX (play), (float) over.getY(), (float) lane.getBottom());
+    }
+}
+
+void BeatMapView::mouseDown (const juce::MouseEvent& e)
+{
+    const double len = proc.beatSeconds();
+    if (len <= 0.0) return;
+    if (overviewArea().expanded (0, 3).contains (e.getPosition()))
+    {
+        const auto over = overviewArea();
+        const double t = (e.position.x - (float) over.getX()) / (float) juce::jmax (1, over.getWidth()) * len;
+        viewStart = juce::jlimit (0.0, juce::jmax (0.0, len - viewSeconds()), t - viewSeconds() * 0.5);
+        repaint();
+        return;
+    }
+    if (laneArea().contains (e.getPosition()))
+    {
+        const double perPixel = viewSeconds() / (double) juce::jmax (1, laneArea().getWidth());
+        proc.toggleHitAt (xToTime (e.position.x), juce::jmax (0.02, 6.0 * perPixel));
+        repaint();
+    }
+}
+
+void BeatMapView::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
+{
+    const double len = proc.beatSeconds();
+    if (len <= 0.0) return;
+    const float d = std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY;
+    viewStart = juce::jlimit (0.0, juce::jmax (0.0, len - viewSeconds()), viewStart - (double) d * viewSeconds() * 0.5);
+    repaint();
+}
+
 // ------------------------------------------------------------------ editor
 DanceEditor::DanceEditor (DanceProcessor& p) : AudioProcessorEditor (p), proc (p)
 {
     setLookAndFeel (&look);
     auto& s = proc.apvts;
 
-    for (auto* b : { &scBtn, &upBtn, &kickBtn, &subBtn, &bothBtn, &tapBtn, &regenBtn, &clearBtn })
+    for (auto* b : { &scBtn, &upBtn, &kickBtn, &subBtn, &bothBtn, &tapBtn, &regenBtn, &clearBtn, &resetEditsBtn })
         addAndMakeVisible (b);
+    resetEditsBtn.onClick = [this] { proc.resetEdits(); };
+    barBox.setSliderStyle (juce::Slider::IncDecButtons);
+    barBox.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 40, 22);
+    barBox.setColour (juce::Slider::textBoxOutlineColourId, P::line);
+    barBox.setTooltip ("Which bar of your song the uploaded beat starts on");
+    addAndMakeVisible (barBox);
+    barAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, "beatbar", barBox);
+    addAndMakeVisible (beatMap);
     regenBtn.getProperties().set ("pink", true);
     tapBtn.getProperties().set ("pink", true);
 
@@ -194,7 +335,7 @@ DanceEditor::DanceEditor (DanceProcessor& p) : AudioProcessorEditor (p), proc (p
 
     refreshCards();
     proc.addChangeListener (this);
-    setSize (980, 640);
+    setSize (980, 700);
     startTimerHz (30);
 }
 
@@ -237,8 +378,11 @@ void DanceEditor::timerCallback()
     subBtn.setToggleState (tgt == (int) Target::Eight08, juce::dontSendNotification);
     bothBtn.setToggleState (tgt == (int) Target::Both, juce::dontSendNotification);
     clearBtn.setVisible (proc.beatName().isNotEmpty());
+    const bool hasMap = proc.beatSeconds() > 0.0;
+    resetEditsBtn.setVisible (hasMap);
+    barBox.setVisible (proc.beatName().isNotEmpty());
     scope.repaint();
-    repaint (patternArea);
+    beatMap.tick();
 }
 
 void DanceEditor::paint (juce::Graphics& g)
@@ -263,31 +407,28 @@ void DanceEditor::paint (juce::Graphics& g)
     g.drawText ("BEAT", 24, 82, 200, 14, juce::Justification::left);
     g.drawText ("REACT TO", 24, 166, 200, 14, juce::Justification::left);
     g.drawText ("PRESETS", 330, 82, 200, 14, juce::Justification::left);
-    g.drawText ("WHAT A HIT DOES", 24, 452, 300, 14, juce::Justification::left);
-    g.drawText ("HIT SHAPE", 520, 452, 200, 14, juce::Justification::left);
-    g.drawText ("OUT", 840, 452, 100, 14, juce::Justification::left);
+    g.drawText ("BEAT MAP", 24, 446, 200, 14, juce::Justification::left);
+    if (proc.beatSeconds() > 0.0)
+    {
+        g.setFont (juce::Font (juce::FontOptions (11.0f)));
+        g.drawText ("click the lane to add or remove a hit  /  scroll or click the top strip to move around",
+                    110, 444, getWidth() - 270, 18, juce::Justification::right);
+    }
+    g.drawText ("WHAT A HIT DOES", 24, 534, 300, 14, juce::Justification::left);
+    g.drawText ("HIT SHAPE", 520, 534, 200, 14, juce::Justification::left);
+    g.drawText ("OUT", 840, 534, 100, 14, juce::Justification::left);
+    if (proc.beatName().isNotEmpty())
+    {
+        g.setColour (P::dim);
+        g.setFont (juce::Font (juce::FontOptions (look.wide).withHeight (9.0f)));
+        g.drawText ("STARTS AT BAR", 190, 140, 110, 12, juce::Justification::left);
+    }
 
     // beat file name
     g.setColour (P::text);
     g.setFont (juce::Font (juce::FontOptions (look.mono).withHeight (11.0f)));
     const auto nm = proc.beatName();
-    g.drawText (nm.isEmpty() ? "no beat uploaded" : nm, 24, 140, 250, 16, juce::Justification::left, true);
-
-    // uploaded pattern strip (2 bars of 16ths)
-    if (! patternArea.isEmpty())
-    {
-        const float cw = patternArea.getWidth() / 32.0f;
-        const int cur = proc.playStep();
-        for (int i = 0; i < 32; ++i)
-        {
-            auto cell = juce::Rectangle<float> (patternArea.getX() + i * cw, (float) patternArea.getY(), cw - 1.5f, (float) patternArea.getHeight());
-            const auto m = proc.patternStep (i);
-            g.setColour (i == cur ? P::text.withAlpha (0.35f) : (i % 4 == 0 ? P::line.brighter (0.2f) : P::line));
-            g.fillRoundedRectangle (cell, 2.0f);
-            if (m & 1) { g.setColour (P::lime); g.fillRoundedRectangle (cell.withTrimmedBottom (cell.getHeight() * 0.5f), 2.0f); }
-            if (m & 2) { g.setColour (P::pink); g.fillRoundedRectangle (cell.withTrimmedTop (cell.getHeight() * 0.5f), 2.0f); }
-        }
-    }
+    g.drawText (nm.isEmpty() ? "no beat uploaded" : nm, 24, 140, nm.isEmpty() ? 250 : 160, 16, juce::Justification::left, true);
 
     // status
     auto st = getLocalBounds().removeFromBottom (34).reduced (24, 0);
@@ -311,8 +452,10 @@ void DanceEditor::resized()
     rideBtn.setBounds (154, 226, 120, 26);
     sens->setBounds (24, 262, 90, 90);
     tapBtn.setBounds (130, 290, 70, 32);
-    scope.setBounds (24, 362, 278, 60);
-    patternArea = { 24, 428, 278, 14 };
+    scope.setBounds (24, 362, 278, 70);
+    barBox.setBounds (190, 152, 100, 22);
+    beatMap.setBounds (24, 464, getWidth() - 48, 62);
+    resetEditsBtn.setBounds (getWidth() - 24 - 110, 442, 110, 20);
 
     // presets
     const int cx = 330, cy = 102, cw = 196, ch = 140, gap = 10;
@@ -321,7 +464,7 @@ void DanceEditor::resized()
     regenBtn.setBounds (cx, cy + 2 * (ch + gap), 3 * cw + 2 * gap, 34);
 
     // knob rows
-    const int ky = 470, kw = 78, kh = 100;
+    const int ky = 552, kw = 78, kh = 100;
     for (size_t i = 0; i < fxKnobs.size(); ++i)    fxKnobs[i]->setBounds (24 + (int) i * kw, ky, kw, kh);
     for (size_t i = 0; i < shapeKnobs.size(); ++i) shapeKnobs[i]->setBounds (520 + (int) i * kw, ky, kw, kh);
     for (size_t i = 0; i < outKnobs.size(); ++i)   outKnobs[i]->setBounds (840 + (int) i * 60, ky, 60, kh);

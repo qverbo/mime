@@ -5,6 +5,7 @@
 #include <juce_events/juce_events.h>
 #include "DanceEngine.h"
 #include "DancePresets.h"
+#include "BeatMap.h"
 
 class DanceProcessor : public juce::AudioProcessor,
                        public juce::ChangeBroadcaster,
@@ -47,8 +48,18 @@ public:
     void tapHit() { engine.manualHit(); }
     juce::String getStatus() const { return status; }
     juce::String beatName() const { return beatFile.existsAsFile() ? beatFile.getFileName() : juce::String(); }
-    uint8_t patternStep (int i) const { return pattern[(size_t) (i & 31)].load(); }
-    int playStep() const { return curStep.load(); }
+    bool isAnalysing() const { return loader.isThreadRunning(); }
+
+    // uploaded-beat hit map (seconds from the start of the beat file)
+    struct Hit { double t; int type; bool manual; };
+    const std::vector<Hit>& getHits() const { return uiHits; }
+    double beatSeconds() const { return analysis.seconds; }
+    double beatBpm() const { return analysis.bpm; }
+    double gridSecondsFor (double t) const;   // snap a time to the beat's 16th grid
+    void toggleHitAt (double t, double tolerance);
+    void resetEdits();
+    // playhead position inside the beat file (seconds), or -1 when not playing
+    double playPositionInBeat() const { return playInBeat.load(); }
 
     float envLevel() const { return engine.envLevel.load(); }
     int hitCount() const { return engine.hitCount.load(); }
@@ -61,37 +72,43 @@ public:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
 private:
-    struct Onset { double t; int type; };
     class Loader : public juce::Thread
     {
     public:
-        Loader (DanceProcessor& p) : juce::Thread ("DanceChanceLoader"), owner (p) {}
+        explicit Loader (DanceProcessor& p) : juce::Thread ("DanceChanceLoader"), owner (p) {}
         void run() override;
-        juce::File file; float sens = 0.6f;
+        juce::File file;
         DanceProcessor& owner;
     };
 
     void timerCallback() override;
     dance::DanceSettings readSettings() const;
-    void foldPattern();
+    void rebuildHits();
     void setStatus (const juce::String& s) { status = s; sendChangeMessage(); }
 
     dance::DanceEngine engine;
     std::vector<std::pair<int, int>> triggers;
-    std::array<std::atomic<uint8_t>, 32> pattern {};   // 2 bars of 16ths. bit 1 = kick, bit 2 = 808
-    juce::int64 lastStep = -1;
-    std::atomic<int> curStep { -1 };
-    std::atomic<double> hostBpm { 140.0 };
-    double foldedBpm = 0.0;
     double sr = 44100.0;
+    std::atomic<double> hostBpm { 0.0 };
+    std::atomic<double> playInBeat { -1.0 };
+
+    // audio-thread copy of the hit map (swapped under the lock; audio thread only try-locks)
+    juce::SpinLock hitLock;
+    std::vector<Hit> audioHits;
+
+    // message thread
+    std::vector<Hit> uiHits;
+    dance::BeatAnalysis analysis;
+    std::vector<double> addedHits, removedHits;   // your edits, kept across re-analysis
+    float lastSens = -1.0f;
+    double lastWarnBpm = 0.0;
 
     // upload analysis
     Loader loader { *this };
-    juce::CriticalSection onsetLock;
-    std::vector<Onset> onsets, pendingOnsets;
-    double beatSeconds = 0.0, pendingSeconds = 0.0;
+    std::atomic<bool> cancelLoad { false };
+    juce::CriticalSection resultLock;
+    dance::BeatAnalysis pendingResult;
     std::atomic<bool> loadDone { false };
-    juce::String loadError;
     juce::File beatFile;
 
     // presets

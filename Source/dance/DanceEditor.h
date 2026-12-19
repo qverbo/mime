@@ -51,6 +51,25 @@ public:
     void mouseExit (const juce::MouseEvent&) override { repaint(); }
 };
 
+// Whole-song view of the uploaded beat's hits: overview strip + zoomed, editable 8-bar lane.
+class BeatMapView : public juce::Component
+{
+public:
+    explicit BeatMapView (DanceProcessor& p) : proc (p) {}
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void tick();   // follow the playhead
+private:
+    double viewSeconds() const;
+    juce::Rectangle<int> overviewArea() const { return getLocalBounds().reduced (8, 6).removeFromTop (12); }
+    juce::Rectangle<int> laneArea() const { auto r = getLocalBounds().reduced (8, 6); r.removeFromTop (16); return r; }
+    double xToTime (float x) const;
+    float timeToX (double t) const;
+    DanceProcessor& proc;
+    double viewStart = 0.0;
+};
+
 class Scope : public juce::Component
 {
 public:
@@ -82,7 +101,9 @@ private:
 
     juce::TextButton scBtn { "SIDECHAIN" }, upBtn { "UPLOAD BEAT" }, clearBtn { "X" };
     juce::TextButton kickBtn { "KICK" }, subBtn { "808" }, bothBtn { "BOTH" };
-    juce::TextButton tapBtn { "TAP" }, regenBtn { "REGENERATE" };
+    juce::TextButton tapBtn { "TAP" }, regenBtn { "REGENERATE" }, resetEditsBtn { "RESET EDITS" };
+    juce::Slider barBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> barAtt;
     juce::ComboBox everyBox;
     juce::ToggleButton rideBtn { "808 RIDE" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> everyAtt;
@@ -92,8 +113,8 @@ private:
     std::vector<std::unique_ptr<dance::Knob>> fxKnobs, shapeKnobs, outKnobs;
     std::array<dance::PresetCard, 6> cards;
     dance::Scope scope { proc };
+    dance::BeatMapView beatMap { proc };
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> patternArea;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DanceEditor)
 };

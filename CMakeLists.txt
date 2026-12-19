@@ -250,7 +250,8 @@ juce_add_plugin(DanceChance
 target_sources(DanceChance PRIVATE
     Source/dance/DanceProcessor.cpp
     Source/dance/DanceEditor.cpp
-    Source/dance/DanceEngine.cpp)
+    Source/dance/DanceEngine.cpp
+    Source/dance/BeatMap.cpp)
 
 target_compile_definitions(DanceChance PUBLIC
     JUCE_WEB_BROWSER=0
@@ -263,6 +264,7 @@ target_link_libraries(DanceChance
     PRIVATE
         DanceAssets
         juce::juce_audio_utils
+        juce::juce_dsp
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
@@ -270,7 +272,16 @@ target_link_libraries(DanceChance
 
 if(MIME_BUILD_CLI)
     juce_add_console_app(dance_cli PRODUCT_NAME "dance_cli")
-    target_sources(dance_cli PRIVATE tools/dance_cli.cpp Source/dance/DanceEngine.cpp)
-    target_compile_definitions(dance_cli PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
-    target_link_libraries(dance_cli PRIVATE juce::juce_audio_formats juce::juce_recommended_config_flags)
+    target_sources(dance_cli PRIVATE tools/dance_cli.cpp Source/dance/DanceEngine.cpp Source/dance/BeatMap.cpp)
+    target_compile_definitions(dance_cli PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1)
+    target_link_libraries(dance_cli PRIVATE juce::juce_audio_formats juce::juce_dsp juce::juce_recommended_config_flags)
+endif()
+
+if(MIME_BUILD_CLI)
+    juce_add_console_app(dance_proc_test PRODUCT_NAME "dance_proc_test")
+    target_sources(dance_proc_test PRIVATE tools/dance_proc_test.cpp Source/dance/DanceProcessor.cpp Source/dance/DanceEditor.cpp
+        Source/dance/DanceEngine.cpp Source/dance/BeatMap.cpp)
+    target_compile_definitions(dance_proc_test PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1
+        JucePlugin_Name="DANCE CHANCE!" JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries(dance_proc_test PRIVATE DanceAssets juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags)
 endif()

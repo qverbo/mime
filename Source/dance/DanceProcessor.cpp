@@ -2,6 +2,8 @@
 #include "DanceEditor.h"
 
 using namespace dance;
+using dance::KickHit;
+using dance::SubHit;
 
 static juce::StringArray targetNames() { return { "Kick", "808", "Both" }; }
 
@@ -32,6 +34,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DanceProcessor::createLayout
     p.push_back (std::make_unique<AudioParameterBool>   (ParameterID { "ride", 1 }, "808 Ride", d.ride808));
     p.push_back (std::make_unique<AudioParameterFloat>  (ParameterID { "mix", 1 }, "Mix", NormalisableRange<float> (0, 1), d.mix, pct));
     p.push_back (std::make_unique<AudioParameterFloat>  (ParameterID { "output", 1 }, "Output", NormalisableRange<float> (-24, 12), d.outputDb, db));
+    p.push_back (std::make_unique<AudioParameterInt>    (ParameterID { "beatbar", 1 }, "Beat Starts At Bar", 1, 512, 1));
     return { p.begin(), p.end() };
 }
 
@@ -42,7 +45,7 @@ DanceProcessor::DanceProcessor()
                         .withInput  ("Sidechain", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
-    triggers.reserve (64);
+    triggers.reserve (256);
     seed = juce::Random::getSystemRandom().nextInt64();
     bank = generateBank (seed, 140.0, (int) Target::Both);
     status = "Send your beat to the sidechain (or hit UPLOAD BEAT), then pick a preset. Hit TAP to test without a beat.";
@@ -52,7 +55,8 @@ DanceProcessor::DanceProcessor()
 DanceProcessor::~DanceProcessor()
 {
     stopTimer();
-    loader.stopThread (4000);
+    cancelLoad.store (true);
+    loader.stopThread (6000);
 }
 
 bool DanceProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -74,7 +78,6 @@ void DanceProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     engine.prepare (sampleRate, samplesPerBlock, juce::jmax (1, getMainBusNumOutputChannels()));
     setLatencySamples (engine.latencySamples());
     histChunk = juce::jmax (64, (int) (sampleRate * 0.01));
-    lastStep = -1;
 }
 
 DanceSettings DanceProcessor::readSettings() const
@@ -106,40 +109,49 @@ void DanceProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
             scN = sc.getNumSamples();
         }
 
-    // ---- uploaded beat: fire the detected drum pattern against the song position
-    triggers.clear();
-    bool playing = false;
+    // ---- where are we in the song?
+    dance::DanceEngine::PlayInfo play;
+    double bpm = 0.0, ppq = 0.0;
+    bool playing = false, havePos = false;
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
         {
-            if (auto bpm = pos->getBpm(); bpm && *bpm > 20.0) hostBpm.store (*bpm);
-            auto ppq = pos->getPpqPosition();
-            playing = pos->getIsPlaying() && ppq.hasValue();
-            if (playing && set.source == (int) Source::Upload)
+            if (auto b = pos->getBpm(); b.hasValue() && *b > 20.0) { bpm = *b; hostBpm.store (bpm); }
+            playing = pos->getIsPlaying();
+            if (auto p = pos->getPpqPosition(); p.hasValue()) { ppq = *p; havePos = true; }
+            else if (auto ts = pos->getTimeInSeconds(); ts.hasValue() && bpm > 0.0) { ppq = *ts * bpm / 60.0; havePos = true; }
+        }
+    if (playing && havePos && bpm > 0.0)
+    {
+        play.valid = true;
+        play.ppq = ppq;
+        play.beatsPerSample = bpm / 60.0 / sr;
+    }
+
+    // ---- uploaded beat: fire the hits that fall inside this block
+    triggers.clear();
+    if (set.source == (int) dance::Source::Upload && play.valid)
+    {
+        const double barOffsetBeats = 4.0 * (double) (juce::jmax (1, (int) apvts.getRawParameterValue ("beatbar")->load()) - 1);
+        const double t0 = (ppq - barOffsetBeats) * 60.0 / bpm;   // seconds into the beat file at this block's start
+        const double t1 = t0 + n / sr;
+        playInBeat.store (t0);
+        const juce::SpinLock::ScopedTryLockType lock (hitLock);
+        if (lock.isLocked() && ! audioHits.empty())
+        {
+            auto it = std::lower_bound (audioHits.begin(), audioHits.end(), t0, [] (const Hit& h, double t) { return h.t < t; });
+            for (; it != audioHits.end() && it->t < t1; ++it)
             {
-                const double beatsPerSample = hostBpm.load() / 60.0 / sr;
-                for (int i = 0; i < n; ++i)
-                {
-                    const auto step = (juce::int64) std::floor ((*ppq + i * beatsPerSample) * 4.0 + 1.0e-6);
-                    if (step == lastStep) continue;
-                    const bool jumped = lastStep >= 0 && (step < lastStep || step > lastStep + 2);
-                    lastStep = step;
-                    const auto idx = (int) (((step % 32) + 32) % 32);
-                    curStep.store (idx);
-                    if (jumped && i > 0) continue;
-                    const uint8_t m = pattern[(size_t) idx].load();
-                    if (m == 0) continue;
-                    int type = (m & 1) ? KickHit : SubHit;
-                    if (set.target == (int) Target::Eight08 && (m & 2)) type = SubHit;
-                    triggers.push_back ({ i, type });
-                }
+                const int off = juce::jlimit (0, n - 1, (int) ((it->t - t0) * sr));
+                triggers.push_back ({ off, it->type });
             }
         }
-    if (! playing) { lastStep = -1; curStep.store (-1); }
+    }
+    else playInBeat.store (-1.0);
 
     auto main = getBusBuffer (buffer, false, 0);
     engine.setSettings (set);
-    engine.process (main, scL, scR, scN, &triggers);
+    engine.process (main, scL, scR, scN, &triggers, &play);
 
     histEnvMax = juce::jmax (histEnvMax, engine.envLevel.load());
     histDetMax = juce::jmax (histDetMax, engine.detLevel.load());
@@ -186,120 +198,163 @@ void DanceProcessor::applyPreset (int index)
 void DanceProcessor::loadBeat (const juce::File& f, bool switchToUpload)
 {
     if (! f.existsAsFile()) { setStatus ("Couldn't find that file."); return; }
-    loader.stopThread (4000);
-    loader.file = f;
-    loader.sens = apvts.getRawParameterValue ("sens")->load();
+    cancelLoad.store (true);
+    loader.stopThread (6000);
+    cancelLoad.store (false);
+    if (f != beatFile) { addedHits.clear(); removedHits.clear(); }
     beatFile = f;
+    loader.file = f;
     loadDone.store (false);
     loader.startThread();
     if (auto* p = apvts.getParameter ("source"); p != nullptr && switchToUpload)
     { p->beginChangeGesture(); p->setValueNotifyingHost (p->convertTo0to1 ((float) Source::Upload)); p->endChangeGesture(); }
-    setStatus ("Listening to " + f.getFileName() + "...");
+    setStatus ("Listening to all of " + f.getFileName() + "...");
 }
 
 void DanceProcessor::clearBeat()
 {
-    loader.stopThread (4000);
+    cancelLoad.store (true);
+    loader.stopThread (6000);
+    cancelLoad.store (false);
     beatFile = juce::File();
-    { const juce::ScopedLock sl (onsetLock); onsets.clear(); }
-    for (auto& s : pattern) s.store (0);
-    foldedBpm = 0.0;
+    analysis = {};
+    addedHits.clear(); removedHits.clear();
+    rebuildHits();
     setStatus ("Beat cleared.");
 }
 
 void DanceProcessor::Loader::run()
 {
+    BeatAnalysis result;
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (file));
-    std::vector<Onset> found;
-    double secs = 0.0;
-    juce::String err;
     if (rd == nullptr || rd->sampleRate <= 0.0 || rd->lengthInSamples <= 0)
-        err = "Couldn't read that file. Try a WAV, AIFF, FLAC or MP3.";
+        result.error = "Couldn't read that file. Try a WAV, AIFF, FLAC or MP3.";
     else
     {
         const double rate = rd->sampleRate;
-        const juce::int64 len = juce::jmin<juce::int64> (rd->lengthInSamples, (juce::int64) (rate * 600.0));
-        secs = (double) len / rate;
-        Detector kickDet, subDet;
-        kickDet.prepare (rate); subDet.prepare (rate);
+        const int skip = mp3StartDelay (file);   // MP3 encoder delay: line hits up with what FL plays
+        const juce::int64 len = juce::jmin<juce::int64> (rd->lengthInSamples, (juce::int64) (rate * 720.0));
+        std::vector<float> mono ((size_t) juce::jmax<juce::int64> (0, len - skip));
         const int chunk = 65536;
         juce::AudioBuffer<float> buf (2, chunk);
-        for (juce::int64 pos = 0; pos < len && ! threadShouldExit(); pos += chunk)
+        for (juce::int64 pos = skip; pos < len && ! threadShouldExit(); pos += chunk)
         {
             const int num = (int) juce::jmin<juce::int64> (chunk, len - pos);
             buf.clear();
             rd->read (&buf, 0, num, pos, true, true);
             const float* l = buf.getReadPointer (0);
             const float* r = buf.getReadPointer (1);
+            const bool stereo = rd->numChannels > 1;
             for (int i = 0; i < num; ++i)
-            {
-                const float x = rd->numChannels > 1 ? 0.5f * (l[i] + r[i]) : l[i];
-                // report the drum's real start, not when the detector decided (so it snaps to the right 16th)
-                const double t = juce::jmax (0.0, (double) (pos + i - kickDet.typicalDelay()) / rate);
-                if (kickDet.tick (x, sens, (int) Target::Kick)) found.push_back ({ t, KickHit });
-                if (subDet.tick (x, sens, (int) Target::Eight08)) found.push_back ({ t, SubHit });
-            }
+                mono[(size_t) (pos - skip + i)] = stereo ? 0.5f * (l[i] + r[i]) : l[i];
         }
-        if (! threadShouldExit() && found.empty())
-            err = "No kicks or 808s found in that file. Try raising Sensitivity and loading it again.";
+        if (threadShouldExit()) return;
+        result = analyseBeat (mono, rate, &owner.cancelLoad);
     }
-    if (threadShouldExit()) return;
+    if (threadShouldExit() || owner.cancelLoad.load()) return;
     {
-        const juce::ScopedLock sl (owner.onsetLock);
-        owner.pendingOnsets = std::move (found);
-        owner.pendingSeconds = secs;
-        owner.loadError = err;
+        const juce::ScopedLock sl (owner.resultLock);
+        owner.pendingResult = std::move (result);
     }
     owner.loadDone.store (true);
 }
 
-void DanceProcessor::foldPattern()
+void DanceProcessor::rebuildHits()
 {
-    const double bpm = hostBpm.load();
-    const double six = 60.0 / bpm / 4.0;
-    std::array<int, 32> kick {}, sub {};
+    const float sens = apvts.getRawParameterValue ("sens")->load();
+    std::vector<Hit> hits;
+    for (const auto& c : analysis.select (sens))
     {
-        const juce::ScopedLock sl (onsetLock);
-        for (const auto& o : onsets)
-        {
-            const auto step = (juce::int64) std::floor (o.t / six + 0.5);
-            const auto idx = (size_t) (step % 32);
-            (o.type == KickHit ? kick : sub)[idx]++;
-        }
+        bool removed = false;
+        for (double r : removedHits) if (std::abs (r - c.t) < 0.04) { removed = true; break; }
+        if (! removed) hits.push_back ({ c.t, c.type, false });
     }
-    const int pairs = juce::jmax (1, (int) std::ceil (beatSeconds / (32.0 * six)));
-    const int need = juce::jmax (1, (int) std::round (0.3 * pairs));   // a step counts if it hits in 30% of the 2-bar loops
-    int nk = 0, ns = 0;
-    for (size_t i = 0; i < 32; ++i)
+    for (double a : addedHits)
     {
-        const uint8_t m = (uint8_t) ((kick[i] >= need ? 1 : 0) | (sub[i] >= need ? 2 : 0));
-        pattern[i].store (m);
-        nk += (m & 1); ns += (m & 2) ? 1 : 0;
+        bool dup = false;
+        for (auto& h : hits) if (std::abs (h.t - a) < 0.03) { dup = true; break; }
+        if (! dup) hits.push_back ({ a, KickHit, true });
     }
-    foldedBpm = bpm;
-    setStatus (beatFile.getFileName() + ": found " + juce::String (nk) + " kick and " + juce::String (ns) + " 808 steps per 2 bars at "
-               + juce::String (juce::roundToInt (bpm)) + " BPM. Line the beat up with bar 1 of your song and press play.");
+    std::sort (hits.begin(), hits.end(), [] (const Hit& x, const Hit& y) { return x.t < y.t; });
+    uiHits = hits;
+    {
+        const juce::SpinLock::ScopedLockType l (hitLock);
+        audioHits.swap (hits);   // the old vector is freed below, outside the lock
+    }
+    lastSens = sens;
+    sendChangeMessage();
+}
+
+double DanceProcessor::gridSecondsFor (double t) const
+{
+    if (analysis.bpm <= 0.0) return t;
+    const double six = 60.0 / analysis.bpm / 4.0;
+    return analysis.gridPhase + std::round ((t - analysis.gridPhase) / six) * six;
+}
+
+void DanceProcessor::toggleHitAt (double t, double tolerance)
+{
+    int best = -1; double bd = tolerance;
+    for (size_t i = 0; i < uiHits.size(); ++i)
+        if (std::abs (uiHits[i].t - t) < bd) { bd = std::abs (uiHits[i].t - t); best = (int) i; }
+    if (best >= 0)
+    {
+        const auto h = uiHits[(size_t) best];
+        if (h.manual)
+            addedHits.erase (std::remove_if (addedHits.begin(), addedHits.end(), [&] (double a) { return std::abs (a - h.t) < 0.03; }), addedHits.end());
+        else
+            removedHits.push_back (h.t);
+    }
+    else
+    {
+        const double g = juce::jlimit (0.0, juce::jmax (0.0, analysis.seconds), gridSecondsFor (t));
+        removedHits.erase (std::remove_if (removedHits.begin(), removedHits.end(), [&] (double r) { return std::abs (r - g) < 0.04; }), removedHits.end());
+        addedHits.push_back (g);
+    }
+    rebuildHits();
+}
+
+void DanceProcessor::resetEdits()
+{
+    addedHits.clear(); removedHits.clear();
+    rebuildHits();
+    setStatus ("Edits cleared: back to the detected hits.");
 }
 
 void DanceProcessor::timerCallback()
 {
     if (loadDone.exchange (false))
     {
-        juce::String err;
         {
-            const juce::ScopedLock sl (onsetLock);
-            onsets = pendingOnsets;
-            beatSeconds = pendingSeconds;
-            err = loadError;
+            const juce::ScopedLock sl (resultLock);
+            analysis = std::move (pendingResult);
+            pendingResult = {};
         }
-        if (err.isNotEmpty()) { setStatus (err); return; }
-        foldPattern();
+        if (analysis.error.isNotEmpty()) { const auto e = analysis.error; analysis = {}; rebuildHits(); setStatus (e); return; }
+        rebuildHits();
+        int k = 0, e8 = 0;
+        for (auto& h : uiHits) { if (h.type & KickHit) ++k; else if (h.type & SubHit) ++e8; }
+        setStatus ("Found " + juce::String (k) + " kicks and " + juce::String (e8) + " 808s across the whole beat ("
+                   + juce::String (analysis.bpm, 1) + " BPM). Press play in FL: the dips follow your song position.");
+        lastWarnBpm = 0.0;
     }
-    // project tempo changed: re-fold the uploaded beat
-    if (beatFile.existsAsFile() && foldedBpm > 0.0 && std::abs (hostBpm.load() - foldedBpm) > 0.5)
-        foldPattern();
+    if (std::abs (apvts.getRawParameterValue ("sens")->load() - lastSens) > 1.0e-4f && analysis.seconds > 0.0)
+        rebuildHits();
+
+    // the uploaded beat has to play at the project tempo for the dips to line up
+    const double host = hostBpm.load();
+    if (analysis.bpm > 0.0 && host > 0.0 && std::abs (host - lastWarnBpm) > 0.05
+        && (int) apvts.getRawParameterValue ("source")->load() == (int) Source::Upload)
+    {
+        lastWarnBpm = host;
+        const double r = host / analysis.bpm;
+        const bool match = std::abs (r - 1.0) < 0.015 || std::abs (r - 2.0) < 0.03 || std::abs (r - 0.5) < 0.008;
+        if (! match)
+            setStatus ("Heads up: the beat is about " + juce::String (analysis.bpm, 1) + " BPM but your project is "
+                       + juce::String (host, 1) + " BPM. Set the project tempo to match or the dips won't line up.");
+    }
 }
 
 // ------------------------------------------------------------------ state
@@ -309,6 +364,9 @@ void DanceProcessor::getStateInformation (juce::MemoryBlock& dest)
     state.setProperty ("seed", juce::String (seed), nullptr);
     state.setProperty ("selected", selected, nullptr);
     state.setProperty ("beat", beatFile.getFullPathName(), nullptr);
+    auto join = [] (const std::vector<double>& v) { juce::StringArray a; for (double x : v) a.add (juce::String (x, 5)); return a.joinIntoString (","); };
+    state.setProperty ("added", join (addedHits), nullptr);
+    state.setProperty ("removed", join (removedHits), nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
 
@@ -328,6 +386,9 @@ void DanceProcessor::setStateInformation (const void* data, int size)
             const juce::String path = tree.getProperty ("beat").toString();
             if (path.isNotEmpty() && juce::File::isAbsolutePath (path) && juce::File (path).existsAsFile())
                 loadBeat (juce::File (path), false);
+            auto split = [] (const juce::String& str) { std::vector<double> v; for (auto& t : juce::StringArray::fromTokens (str, ",", "")) if (t.isNotEmpty()) v.push_back (t.getDoubleValue()); return v; };
+            addedHits = split (tree.getProperty ("added").toString());
+            removedHits = split (tree.getProperty ("removed").toString());
             sendChangeMessage();
         }
 }

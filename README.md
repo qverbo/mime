@@ -122,16 +122,30 @@ Effects for vocal layers. Put one on each layer track, pick its **role** (Double
 Makes your vocal dance with the drums. Put it **last on your main vocal track**. It finds the kicks and 808s in your beat and, on every hit, moves the vocal: the classic dance-music duck, plus crush, drive, filter dip, chop and tape-warp.
 
 **Give it the beat (pick one):**
-- **Sidechain (most accurate):** select your **beat's** mixer track, right-click the arrow at the bottom of the **vocal** track → **Sidechain to this track**. Then in DANCE CHANCE!'s wrapper (gear icon) → **Processing**, set the sidechain input to the beat's track, and press **SIDECHAIN**. If your drums are on their own track, sidechain just that.
-- **Upload:** press **UPLOAD BEAT** and pick the beat file (WAV, AIFF, FLAC, MP3). It learns the beat's kick/808 pattern (2 bars, shown as the strip under the scope: green = kick, pink = 808) and plays it in time with your song. The beat file should start on bar 1 of your project.
+- **Upload (most accurate):** press **UPLOAD BEAT** and pick the beat file (WAV, AIFF, FLAC, MP3). It analyses the whole song once and shows every hit in the **BEAT MAP** (green = kick, pink = 808). Press play in FL and the dips follow your song position, including breakdowns, half-time sections and fills. If the beat doesn't start on bar 1 of your project, set **STARTS AT BAR**. The beat has to play at the project tempo (it warns you if the tempos don't match).
+  - **Edit the map:** click the lane to add a kick (it snaps to the 16th grid) or click a hit to remove it. Scroll, or click the top strip, to move around. **RESET EDITS** goes back to what was detected. Edits are saved with your project.
+- **Sidechain (live):** select your **beat's** mixer track, right-click the arrow at the bottom of the **vocal** track → **Sidechain to this track**. Then in DANCE CHANCE!'s wrapper (gear icon) → **Processing**, set the sidechain input to the beat's track, and press **SIDECHAIN**. If your drums are on their own track, sidechain just that. Live detection uses your project tempo while FL is playing to sort real kicks from bass notes and snares.
 
 **Then:**
 - **REACT TO:** KICK, 808 or BOTH. **Hits:** every hit, every 2nd or every 4th.
 - **Presets:** six cards, each from a different style (Club Pump, Hyperpop Crunch, Rage Slam, Jersey Chop, Underwater, Tape Wobble, Glitch Kiss, Phonk Smash, Sub Ride, Rave Gate, Melt, Breathing Room). **REGENERATE** rolls six new ones. Release times lock to your project tempo.
 - **What a hit does:** Duck (dB of dip), Crush, Drive, Filter, Chop, Warp (pitch bend).
-- **Hit shape:** Attack, Hold, Release, Curve (low = the dip lingers, high = snaps back). **808 RIDE** keeps the dip down for as long as the 808 rings.
+- **Hit shape:** Attack, Hold, Release, Curve (low = the dip lingers, high = snaps back). **808 RIDE** keeps the dip down for as long as the 808 rings (sidechain mode).
+- **Sensitivity:** 60% is the tested default. Raise it if quiet kicks are missed, lower it if extra hits sneak in.
 - **TAP** fires a hit by hand to test sounds with no beat.
 
-**How the detection works:** it splits the beat into sub (28-65 Hz), punch (65-160 Hz) and click (2-7 kHz) bands and watches for sudden jumps in loudness (in dB, so quiet intros and loud drops behave the same). A hit has to stand out from the recent background, swells and soft bass notes are rejected, and a short masking window stops kick/808 beating from double-firing. About 10 ms after each hit it checks which band the energy landed in, to tell a kick from an 808 from both together. The plugin reports 36 ms of latency (FL Studio compensates automatically) so that decision time doesn't make the dip late.
+**How the detection works**
+- A kick's pitch sweeps down through **160-400 Hz** when it hits; a bassline sitting in the same low range doesn't. That band is the main kick cue. A real kick also adds energy in the 65-130 Hz punch band (7-30x in testing), which a snare over a ringing 808 doesn't (about 2x). 808s are judged by the sub (28-65 Hz).
+- **Upload** sees the whole song: tempo and 16th-note grid measured to 0.01 BPM, a two-pass groove check (confident hits teach which 16ths hit bar after bar, then borderline hits are judged against that), and each hit's exact start found on the waveform. MP3 encoder delay is removed so hits line up with what FL plays.
+- **Sidechain** decides within ~20 ms of each hit; the plugin reports 28 ms of latency (FL compensates) so dips still land on the drum. With FL playing it also learns the groove: snare-like hits only count on 16ths where real kicks keep landing.
 
-Raise **Sensitivity** if quiet kicks are missed; lower it if hats or snares sneak through. `tools/dance_cli.cpp` is the detector test (a synthetic beat with a quiet intro, a bass line, snares, hats, solo 808s, kick+808 hits and an 808 glide).
+**Tested on** a real witch house / techno track (177 hand-checked kicks, the answer key checked against the spectrogram) and a synthetic torture beat (quiet intro, bassline, snares, hats, solo 808s, kick+808 hits, 808 glides):
+
+| | Real track | Synthetic beat |
+|---|---|---|
+| Upload | 175/177 kicks, 2 false, within 1 ms | 40/44 kicks, 0 false |
+| Sidechain (FL playing) | 166/177 kicks, 4 false, ~7 ms early | 44/44 kicks, 6 false (gliding 808s) |
+
+**Known limits:** live 808 mode misses 808s that retrigger at the same pitch and level (there's no jump to hear) and treats a hard-attack gliding 808 as a kick; use Upload for 808-heavy beats. Very quiet intro kicks buried under a bassline can be missed; add them in the beat map.
+
+Tests: `tools/dance_cli.cpp` (detector, synthetic beat, `--song <audio> <key>` for real tracks) and `tools/dance_proc_test.cpp` (the full plugin driven like FL Studio). Build with `-DMIME_BUILD_CLI=ON`.

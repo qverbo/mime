@@ -46,92 +46,156 @@ float Detector::Band::tick (float x)
     return jmax (0.0f, lg - before);
 }
 
-void Detector::prepare (double sampleRate)
+float Detector::Picker::tick (float o, float k, float minJump, float refractory, float maxRise, float& levelOut, float& relOut)
 {
-    rate = (float) sampleRate;
-    sub.prepare   (28.0f, 65.0f, 40.0f, 10.0f, rate);
-    punch.prepare (65.0f, 160.0f, 40.0f, 9.0f, rate);
-    click.prepare (2000.0f, 7000.0f, 120.0f, 5.0f, rate);
-    statCoef = std::exp (-1.0f / (1.2f * rate));
-    maskCoef = std::exp (-1.0f / (0.12f * rate));
-    reset();
-}
-
-void Detector::reset()
-{
-    sub.reset(); punch.reset(); click.reset();
-    mean = 0.0f; dev = 0.05f; inPeak = false; best = 0.0f; above = 0.0f; since = 1.0e9f;
-    maxSubD = maxPunchD = maxClickD = 0.0f; classifyIn = -1.0f; mask = 0.0f;
-    subEnv = 0.0f; subRel = 0.0f; level = 0.0f;
-}
-
-int Detector::tick (float x, float sens, int target)
-{
-    const float dSub = sub.tick (x), dPunch = punch.tick (x), dClick = click.tick (x);
-    subEnv = sub.env;
-    subRel = sub.peak > 1.0e-9f ? sub.env / sub.peak : 0.0f;
-
-    // one low-end onset curve: punch (helped by the beater click) or sub, whichever jumps harder
-    const float o = jmax (dPunch + (dPunch > 0.3f ? 0.3f * jmin (dClick, 3.0f) : 0.0f), dSub);
-
-    const float k = 1.2f + (1.0f - sens) * 2.5f;          // how far above the onset noise
-    const float minJump = 0.3f + (1.0f - sens) * 0.8f;    // at least ~2-6 dB of jump
-    const float gateFrac = 0.01f + (1.0f - sens) * 0.09f; // vs the loudest recent low end (power)
-    const float lowNow = sub.env + punch.env, lowPeak = jmax (sub.peak, punch.peak);
-    const bool loud = lowNow > 1.0e-8f && lowNow > gateFrac * lowPeak;
-
-    // masking: right after a hit, a new one must jump harder (stops kick/808 beating from double-firing)
+    since += 1.0f;
     mask *= maskCoef;
     const float thr = mean + k * dev + minJump + mask;
-    level = jmin (1.0f, o / jmax (1.0e-3f, thr));
-    since += 1.0f;
+    relOut = o / jmax (1.0e-3f, mean + k * dev + minJump);   // vs the plain threshold (no masking)
+    levelOut = jmax (levelOut, jmin (1.0f, relOut));
 
+    float fired = 0.0f;
     if (! inPeak)
     {
-        if (o > thr && loud && since > 0.075f * rate && classifyIn < 0.0f)
-        { inPeak = true; best = o; above = 0.0f; maxSubD = dSub; maxPunchD = dPunch; maxClickD = dClick; subAtOnset = sub.env; }
+        // inside the refractory window a clearly bigger jump still counts (a weak maybe-hit must not
+        // block the real drum right behind it)
+        if (o > 0.7f * thr && (since > refractory || o > 1.3f * lastBest)) { inPeak = true; best = o; thrAtStart = thr; above = 0.0f; }
     }
     else
     {
         above += 1.0f;
         best = jmax (best, o);
-        maxSubD = jmax (maxSubD, dSub); maxPunchD = jmax (maxPunchD, dPunch); maxClickD = jmax (maxClickD, dClick);
         if (o < 0.8f * best)
-        { inPeak = false; since = 0.0f; classifyIn = 0.007f * rate; mask = 1.2f; }
-        else if (above > 0.025f * rate)
         {
-            // still rising after 25 ms: a swell or a soft bass note, not a drum (unless it's huge)
             inPeak = false;
-            if (best > 2.5f * thr) { since = 0.0f; classifyIn = 0.007f * rate; mask = 1.2f; }
+            fired = best / thrAtStart;
+            if (fired >= 0.7f) { since = 0.0f; lastBest = best; if (fired >= 1.0f) mask = 0.5f * jmin (2.0f, fired); }
+            else fired = 0.0f;
         }
+        else if (above > maxRise) inPeak = false;   // still rising: a swell, not a drum
     }
 
     // learn the background onset level without letting the hits inflate it
     const float c = jmin (o, mean + 4.0f * dev);
-    mean = c + statCoef * (mean - c);
-    dev = jmax (0.01f, std::fabs (c - mean) + statCoef * (dev - std::fabs (c - mean)));
+    mean = c + coef * (mean - c);
+    dev = jmax (0.01f, std::fabs (c - mean) + coef * (dev - std::fabs (c - mean)));
+    return fired;
+}
 
-    if (classifyIn < 0.0f) return NoHit;
-    if ((classifyIn -= 1.0f) > 0.0f) return NoHit;
-    classifyIn = -1.0f;
+void Detector::prepare (double sampleRate)
+{
+    rate = (float) sampleRate;
+    sub.prepare   (28.0f, 65.0f, 30.0f, 12.0f, rate);
+    punch.prepare (65.0f, 160.0f, 45.0f, 9.0f, rate);
+    body.prepare  (160.0f, 400.0f, 90.0f, 6.0f, rate);
+    kickPick.prepare (rate);
+    subPick.prepare (rate);
+    holdCoef = std::exp (-1.0f / (0.012f * rate));
+    statCoef = std::exp (-1.0f / (1.5f * rate));
+    decideDelay = 0.011f * rate;
+    lowLag = jmax (1, (int) (0.03f * rate));
+    lowHist.prepare (lowLag + 2);
+    punchHist.prepare (lowLag + 2);
+    reset();
+}
 
-    // what landed? compare each band with its own recent hits:
-    //  kick  -> punch band near its usual hit level
-    //  808   -> sub band arrived with this hit (grew from where it was) and is near its usual level
-    const float subRelNow = sub.env / (sub.peak + 1.0e-12f);
-    const float punchRelNow = punch.env / (punch.peak + 1.0e-12f);
-    const float growth = sub.env / (subAtOnset + 0.02f * sub.peak + 1.0e-12f);
-    lastRatio = sub.env / (punch.env + 1.0e-12f); lastSubD = subRelNow; lastPunchD = punchRelNow; lastGrowth = growth;
+void Detector::reset()
+{
+    sub.reset(); punch.reset(); body.reset();
+    kickPick.reset(); subPick.reset();
+    lowHist.reset(); punchHist.reset();
+    pendK = pendS = 0.0f; pendAge = -1.0f; kHold = sHold = pHold = 0.0f; pMean = 0.0f; pDev = 0.05f; sinceKick = 1.0e9f;
+    sinceEmit = 1.0e9f; lastEmitStrength = 0.0f;
+    subEnv = 0.0f; subRel = 0.0f; level = 0.0f; lastStrength = 0.0f;
+}
 
-    if (jmax (subRelNow, punchRelNow) < 0.2f) return NoHit;   // too weak vs the real drums: bass note, ghost, bleed
+int Detector::tick (float x, float sens, int target)
+{
+    const float dSub = sub.tick (x), dPunch = punch.tick (x), dBody = body.tick (x);
+    subEnv = sub.env;
+    subRel = sub.peak > 1.0e-9f ? sub.env / sub.peak : 0.0f;
+
+    const float k = 2.0f + (1.0f - sens) * 2.5f;          // how far above the onset noise
+    const float minJump = 0.54f + (1.0f - sens) * 0.8f;   // at least ~2-6 dB of jump
+
+    level = 0.0f;
+    float kRel = 0.0f, sRel = 0.0f;
+    float fk = kickPick.tick (dBody + 0.5f * dPunch, k, minJump, 0.05f * rate, 0.02f * rate, level, kRel);
+    const float fs = subPick.tick (dSub, k, minJump, 0.08f * rate, 0.03f * rate, level, sRel);
+    kHold = jmax (kRel, kHold * holdCoef);
+    sHold = jmax (sRel, sHold * holdCoef);
+    // did the 65-160 Hz punch band jump too? (a kick's sweep goes through it; a snare's body doesn't)
+    {
+        const float pr = dPunch / jmax (1.0e-3f, pMean + 2.5f * pDev + 0.3f);
+        pHold = jmax (pr, pHold * holdCoef);
+        const float c = jmin (dPunch, pMean + 4.0f * pDev);
+        pMean = c + statCoef * (pMean - c);
+        pDev = jmax (0.01f, std::fabs (c - pMean) + statCoef * (pDev - std::fabs (c - pMean)));
+    }
+    sinceKick += 1.0f;
+    const float lowNow = sub.env + punch.env;
+    const float lowBefore = lowHist.read (lowLag - 1);
+    lowHist.push (lowNow);
+    const float punchBefore = punchHist.read (lowLag - 1);
+    punchHist.push (punch.env);
+
+    // a kick needs real low end behind it (rules out snares, claps, toms)
+    if (fk > 0.0f)
+    {
+        const float lowPeak = jmax (sub.peak, punch.peak);
+        if (lowPeak <= 1.0e-9f || (sub.env + punch.env) < 0.03f * lowPeak) fk = 0.0f;
+    }
+
+    // start or feed the pending decision
+    if (fk > 0.0f || fs > 0.0f)
+    {
+        if (pendAge < 0.0f) { pendAge = 0.0f; pendK = 0.0f; pendS = 0.0f; }
+        pendK = jmax (pendK, fk);
+        pendS = jmax (pendS, fs);
+    }
+    sinceEmit += 1.0f;
+    if (pendAge < 0.0f) return NoHit;
+    pendK = jmax (pendK, jmin (kHold, pendK > 0.0f ? 99.0f : 0.0f));
+    if ((pendAge += 1.0f) < decideDelay) return NoHit;
+
+    // decide: compare the sweep-band jump with the sub jump around this hit
+    const float K = jmax (pendK, kHold), S = jmax (pendS, sHold);
+    pendAge = -1.0f;
+    lastRatio = S / jmax (1.0e-3f, K); lastPunchD = K; lastSubD = S;
+    // a kick adds low end: the 28-160 Hz level now vs ~30 ms ago (a snare over a bassline or 808 adds ~none)
+    const float growth = lowNow / jmax (1.0e-12f, lowBefore + 0.02f * jmax (sub.peak, punch.peak));
+    lastGrowth = growth;
+    lastPunchGrowth = punch.env / jmax (1.0e-12f, punchBefore + 0.02f * punch.peak);
+    lastRatio = pHold;
+    // Rules fitted on real songs + the synthetic torture beat:
+    //  - the low end has to grow (or the punch band jump) for it to be a kick at all
+    //  - if the 65-160 Hz band barely grew, it could be a snare over a ringing 808/bass: flag it, and the
+    //    engine only lets it through on a 16th slot where real kicks keep landing
+    const float pg = lastPunchGrowth;
+    // kicks keep sub/sweep under ~0.2 (real songs + synth); 808s sit around 1-6. Boundary at 1.5.
+    const bool kick = pendK > 0.0f && S <= 1.5f * K && (growth >= 0.6f || pHold >= 0.5f) && pg >= 0.6f;
+    lastSnareRisk = kick && pg < 1.1f;
+    bool eight = S >= 0.7f && (S > 1.5f * K || pendK <= 0.0f);              // sub dominates: an 808
+    if (eight && ! kick)
+    {
+        if (sinceKick < 0.1f * rate && S < 2.0f) eight = false;              // the sub bloom of a kick we just had
+        if (target == (int) Target::Both && S < 1.3f) eight = false;         // in BOTH, only clear 808s (not bass notes)
+    }
     int type = NoHit;
-    if (punchRelNow > 0.62f) type |= KickHit;
-    if (subRelNow > 0.18f && growth > 1.4f) type |= SubHit;
-    if (type == NoHit) type = subRelNow > punchRelNow ? SubHit : KickHit;
+    if (kick) type |= KickHit;
+    if (eight || (kick && S >= 1.0f && S >= 0.9f * K)) type |= SubHit;   // kick with a big 808 under it
+    float strength = 0.0f;
+    int out = NoHit;
+    if (target == (int) Target::Kick)         { if (type & KickHit) { out = KickHit; strength = pendK; } }
+    else if (target == (int) Target::Eight08) { if (type & SubHit)  { out = SubHit;  strength = S; } }
+    else if (type != NoHit)                   { out = type; strength = jmax (pendK, (type & SubHit) ? S : 0.0f); }
+    if (kick) sinceKick = 0.0f;
+    if (out == NoHit || strength < 0.7f) return NoHit;
 
-    if (target == (int) Target::Kick)    return (type & KickHit) ? KickHit : NoHit;
-    if (target == (int) Target::Eight08) return (type & SubHit) ? SubHit : NoHit;
-    return type;
+    // a new hit is allowed after the gap, or sooner if it's clearly stronger than the last one reported
+    if (sinceEmit <= 0.045f * rate && strength <= 1.3f * lastEmitStrength) return NoHit;
+    sinceEmit = 0.0f; lastEmitStrength = strength; lastStrength = strength;
+    return out;
 }
 
 // ------------------------------------------------------------------ Engine
@@ -139,7 +203,7 @@ void DanceEngine::prepare (double sampleRate, int maxBlock, int numChannels)
 {
     rate = (float) sampleRate;
     numCh = juce::jlimit (1, 2, numChannels);
-    look = jmax (1, (int) (0.036f * rate));       // lookahead covers the detector's decision time, so the dip lands on the drum
+    look = jmax (1, (int) (0.028f * rate));       // lookahead covers the detector's decision time, so the dip lands on the drum
     maxWarp = jmax (1, (int) (0.008f * rate));
     det.prepare (sampleRate);
     for (auto& c : ch) c.vox.prepare (look + maxWarp + 4);
@@ -158,6 +222,37 @@ void DanceEngine::reset()
     envDelay.reset();
     stage = 0; env = 0.0f; attackFrom = 0.0f; phase = 0.0f; holdLeft = 0.0f; holdT = 0.0f;
     maxSub = 0.0f; riding = false; hitCounter = 0; chopGain = 1.0f; warpEnv = 0.0f;
+    groove.fill (0.0f); gridOffset = 0.0;
+}
+
+bool DanceEngine::acceptLive (float strength, bool snareRisk, const PlayInfo* play, int i)
+{
+    if (play == nullptr || ! play->valid || play->beatsPerSample <= 0.0)
+        return strength >= 1.0f && ! snareRisk;   // no tempo info (transport stopped / standalone)
+
+    // where on the song's 16th grid did this drum start?
+    const double raw16 = (play->ppq + (double) (i - det.typicalDelay()) * play->beatsPerSample) * 4.0;
+    const double pos16 = raw16 - gridOffset;
+    const double r = std::round (pos16);
+    const double dist = std::abs (pos16 - r);
+    const int slot = (int) ((((long long) r) % 32 + 32) % 32);
+
+    if (snareRisk && ! (dist < 0.36 && groove[(size_t) slot] > 0.6f && strength >= 1.0f))
+        return false;   // snare-like: only on a slot where real kicks keep landing
+    float need;
+    if (dist < 0.36) need = groove[(size_t) slot] > 0.6f ? 0.95f : 1.0f;  // on the grid (a touch easier if this slot keeps hitting)
+    else             need = groove[(size_t) slot] > 0.6f ? 1.2f : 1.45f; // off the grid: has to be obvious
+    if (strength < need) return false;
+
+    // learn: how the beat's drums sit against the host grid, and which slots form the groove
+    if (strength > 1.2f && dist < 0.45)
+        gridOffset = juce::jlimit (-0.45, 0.45, gridOffset + 0.2 * (pos16 - r));
+    if (! snareRisk)   // only confident hits teach the groove
+    {
+        for (auto& g : groove) g *= 0.985f;
+        groove[(size_t) slot] += 0.35f * (1.0f - groove[(size_t) slot]);
+    }
+    return true;
 }
 
 void DanceEngine::startHit (int type)
@@ -172,6 +267,7 @@ void DanceEngine::startHit (int type)
     riding = set.ride808 && set.source == (int) Source::Sidechain && set.target != (int) Target::Kick;
     hitCount.fetch_add (1);
     lastHitType.store (type);
+    if (hitLog != nullptr) hitLog->push_back (samplesDone + curI);
 }
 
 float DanceEngine::nextEnv()
@@ -207,7 +303,7 @@ float DanceEngine::nextEnv()
 }
 
 void DanceEngine::process (juce::AudioBuffer<float>& main, const float* scL, const float* scR, int scSamples,
-                           const std::vector<std::pair<int, int>>* triggers)
+                           const std::vector<std::pair<int, int>>* triggers, const PlayInfo* play)
 {
     const int n = main.getNumSamples();
     const int chans = jmin (numCh, main.getNumChannels());
@@ -230,11 +326,13 @@ void DanceEngine::process (juce::AudioBuffer<float>& main, const float* scL, con
     // ---- pass 1: detect hits and build the per-sample control curves
     for (int i = 0; i < n; ++i)
     {
+        curI = i;
         if (useSc)
         {
             const float x = scR != nullptr ? 0.5f * (scL[i] + scR[i]) : scL[i];
             scPk = jmax (scPk, std::fabs (x));
-            if (const int t = det.tick (x, set.sens, set.target)) startHit (t);
+            if (const int t = det.tick (x, set.sens, set.target))
+                if (acceptLive (det.lastStrength, det.lastSnareRisk && (t & KickHit) && ! (t & SubHit), play, i)) startHit (t);
             detMax = jmax (detMax, det.level);
         }
         if (upload && triggers != nullptr)
@@ -322,6 +420,7 @@ void DanceEngine::process (juce::AudioBuffer<float>& main, const float* scL, con
     for (int c = chans; c < main.getNumChannels(); ++c)
         main.copyFrom (c, 0, main, 0, 0, n);
 
+    samplesDone += n;
     envLevel.store (envMax);
     detLevel.store (detMax);
     scPeak.store (scPk);

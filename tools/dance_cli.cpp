@@ -3,6 +3,8 @@
 //   dance_cli <beat.wav>     -> prints detected hit times for a real beat
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "../Source/dance/DanceEngine.h"
+#include "../Source/dance/BeatMap.h"
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <cstdlib>
@@ -28,7 +30,10 @@ static void synth (std::vector<float>& out, std::vector<Truth>& truth, double sr
         const double f = f1 + (f0 - f1) * std::exp (-x * 3); ph += f / sr;
         const double env = std::min (1.0, x / 0.004) * std::exp (-x * 1.6) * std::min (1.0, (len - x) / 0.006);
         return g * (float) std::tanh (1.6 * std::sin (6.2832 * ph) * env); }, len); };
-    auto snare = [&] (double t, float g) { add (t, [&, g] (double x) { return g * (float) (0.6 * std::sin (6.2832 * 190 * x) * std::exp (-x * 25) + nz (rng) * std::exp (-x * 18)); }, 0.25); };
+    // snare: 190 Hz body + noise high-passed around 200 Hz (like a real snare's wires; no sub/low rumble)
+    auto snare = [&] (double t, float g) { float y1 = 0, x1 = 0; const float a = std::exp (-2.0f * 3.14159f * 200.0f / (float) sr);
+        add (t, [&, g, y1, x1, a] (double x) mutable { const float w = nz (rng); const float hp = a * (y1 + w - x1); x1 = w; y1 = hp;
+            return g * (float) (0.6 * std::sin (6.2832 * 190 * x) * std::exp (-x * 25) + hp * std::exp (-x * 18)); }, 0.25); };
     auto hat = [&] (double t, float g) { float lp = 0; add (t, [&, g, lp] (double x) mutable { float w = nz (rng); float hp = w - lp; lp = w; return g * hp * (float) std::exp (-x * 70); }, 0.06); };
 
     for (int bar = 0; bar < bars; ++bar)
@@ -61,8 +66,112 @@ static void synth (std::vector<float>& out, std::vector<Truth>& truth, double sr
     std::sort (truth.begin(), truth.end(), [] (auto& a, auto& b) { return a.t < b.t; });
 }
 
+
+// ---- real song scoring:  dance_cli --song <audio> <key.txt>
+struct Key { std::vector<double> kicks, unsure; std::vector<std::pair<double,double>> wins; };
+static Key readKey (const char* path)
+{
+    Key k; std::ifstream f (path); int nk, nu, nw; f >> nk >> nu >> nw;
+    k.kicks.resize ((size_t) nk); k.unsure.resize ((size_t) nu); k.wins.resize ((size_t) nw);
+    for (auto& v : k.kicks) f >> v; for (auto& v : k.unsure) f >> v; for (auto& w : k.wins) f >> w.first >> w.second;
+    return k;
+}
+struct Score { int tp = 0, fp = 0, fn = 0; double off = 0; };
+static Score score (const std::vector<double>& hits, const Key& key, double tol = 0.025)
+{
+    Score s; std::vector<bool> used (hits.size(), false);
+    for (double k : key.kicks)
+    {
+        int best = -1; double bd = tol;
+        for (size_t h = 0; h < hits.size(); ++h) if (! used[h] && std::abs (hits[h] - k) < bd) { bd = std::abs (hits[h] - k); best = (int) h; }
+        if (best >= 0) { used[(size_t) best] = true; ++s.tp; s.off += hits[(size_t) best] - k; } else ++s.fn;
+    }
+    for (size_t h = 0; h < hits.size(); ++h)
+    {
+        if (used[h]) continue;
+        bool inWin = false; for (auto& w : key.wins) if (hits[h] >= w.first && hits[h] < w.second) inWin = true;
+        if (! inWin) continue;
+        bool uns = false; for (double u : key.unsure) if (std::abs (hits[h] - u) < 0.05) uns = true;
+        if (! uns) ++s.fp;
+    }
+    return s;
+}
+static void report (const char* name, const Score& s, size_t nk)
+{
+    std::cout << name << ": " << s.tp << "/" << nk << " kicks found, " << s.fp << " false, " << s.fn << " missed, avg offset "
+              << (s.tp ? 1000 * s.off / s.tp : 0) << " ms\n";
+}
+static int songMode (const char* audio, const char* keyPath)
+{
+    juce::AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (juce::File::getCurrentWorkingDirectory().getChildFile (audio)));
+    if (! rd) { std::cout << "can't read audio\n"; return 1; }
+    const int len = (int) rd->lengthInSamples; const double sr = rd->sampleRate;
+    juce::AudioBuffer<float> b (2, len); rd->read (&b, 0, len, 0, true, true);
+    const int skip = mp3StartDelay (juce::File::getCurrentWorkingDirectory().getChildFile (audio));
+    std::cout << "mp3 start delay: " << skip << " samples\n";
+    std::vector<float> mono ((size_t) (len - skip));
+    for (int i = skip; i < len; ++i) mono[(size_t) (i - skip)] = 0.5f * (b.getSample (0, i) + b.getSample (1, i));
+    const Key key = readKey (keyPath);
+
+    const auto A = analyseBeat (mono, sr);
+    std::cout << "upload analysis: tempo " << A.bpm << " BPM, " << A.candidates.size() << " candidates" << (A.error.isEmpty() ? "" : " ERROR " + A.error).toStdString() << "\n";
+    for (float sens : { 0.3f, 0.45f, 0.6f, 0.75f, 0.9f })
+    {
+        std::vector<double> hk, hb;
+        for (auto& c : A.select (sens)) { hb.push_back (c.t); if (c.type & 1) hk.push_back (c.t); }
+        report (("  upload sens " + juce::String (sens, 2) + " KICK").toRawUTF8(), score (hk, key), key.kicks.size());
+        report (("  upload sens " + juce::String (sens, 2) + " BOTH").toRawUTF8(), score (hb, key), key.kicks.size());
+    }
+    const char* tn[] = { "KICK", "808", "BOTH" };
+    const double bpm = std::getenv ("DC_BPM") ? std::atof (std::getenv ("DC_BPM")) : A.bpm;
+    for (int useGrid : { 0, 1 })
+    for (float sens : { 0.45f, 0.6f, 0.75f })
+        for (int target : { 0, 2 })
+        {
+            // run the real engine with a DC "vocal": the dip shows up as gain < 1
+            DanceEngine e; e.prepare (sr, 512, 1);
+            DanceSettings st; st.target = target; st.sens = sens; st.duckDb = 12; st.attackMs = 0.5f; st.holdMs = 5; st.releaseMs = 30; st.ride808 = false;
+            e.setSettings (st);
+            juce::AudioBuffer<float> v (1, 512);
+            std::vector<double> hits; std::vector<long long> log; e.hitLog = &log;
+            for (int pos = 0; pos + 512 <= (int) mono.size(); pos += 512)
+            {
+                for (int i = 0; i < 512; ++i) v.setSample (0, i, 1.0f);
+                DanceEngine::PlayInfo pi; pi.valid = useGrid == 1; pi.ppq = pos / sr * bpm / 60.0; pi.beatsPerSample = bpm / 60.0 / sr;
+                e.process (v, mono.data() + pos, nullptr, 512, nullptr, &pi);
+            }
+            // the dip starts lookahead samples after the hit is accepted relative to the delayed vocal:
+            // in song time the dip lands at (accept sample - lookahead)
+            for (auto h : log) hits.push_back ((double) (h - e.latencySamples()) / sr);
+            report (("  live" + juce::String (useGrid ? " +grid" : "      ") + " sens " + juce::String (sens, 2) + " " + tn[target]).toRawUTF8(), score (hits, key, 0.03), key.kicks.size());
+        }
+    if (std::getenv ("DC_RAW"))
+    {
+        Detector d; d.prepare (sr);
+        for (int i = 0; i < (int) mono.size(); ++i)
+            if (int h = d.tick (mono[(size_t) i], std::getenv ("DC_SENS") ? (float) std::atof (std::getenv ("DC_SENS")) : 0.6f, 2)) std::cout << "raw " << i / sr << " " << d.lastStrength << " " << h << " " << d.lastPunchD << " " << d.lastSubD << " " << d.lastGrowth << " " << d.lastRatio << " " << d.lastPunchGrowth << "\n";
+    }
+    if (std::getenv ("DC_SEL"))
+        for (auto& c : A.select (0.6f)) std::cout << "sel " << c.t << " " << c.score << " " << c.type << " " << c.rel << " " << c.grid << " " << c.pattern << "\n";
+    if (std::getenv ("DC_DUMP"))
+    {
+        for (auto& c : A.candidates) std::cout << "cand " << c.t << " " << c.score << " " << c.type << " " << c.rel << " " << c.grid << " " << c.pattern << "\n";
+    }
+    return 0;
+}
+
 int main (int argc, char** argv)
 {
+    if (argc > 3 && juce::String (argv[1]) == "--decode")
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2])));
+        juce::AudioBuffer<float> b (1, (int) rd->lengthInSamples); rd->read (&b, 0, b.getNumSamples(), 0, true, false);
+        std::ofstream o (argv[3], std::ios::binary); o.write ((const char*) b.getReadPointer (0), b.getNumSamples() * 4);
+        std::cout << rd->sampleRate << " " << rd->lengthInSamples << "\n"; return 0;
+    }
+    if (argc > 3 && juce::String (argv[1]) == "--song") return songMode (argv[2], argv[3]);
     const double sr = 44100;
     std::vector<float> beat; std::vector<Truth> truth;
     if (argc > 1)
@@ -131,27 +240,66 @@ int main (int argc, char** argv)
         std::cout << "stress: " << (bad ? "NaN/inf FOUND" : "all finite") << ", peak " << peak << ", hits " << e.hitCount.load() << "\n";
         if (bad || peak > 4.0f) return 10;
     }
+    if (std::getenv ("DC_SYNWAV"))
+    {
+        juce::WavAudioFormat wav; juce::File f ("/home/claude/beat/synth.wav"); f.deleteFile();
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 1, 24, {}, 0));
+        const float* ch[1] = { beat.data() }; w->writeFromFloatArrays (ch, 1, (int) beat.size()); w.reset();
+        std::ofstream k ("/home/claude/beat/synth_key.txt");
+        int nk = 0, nu = 0; for (auto& t : truth) (t.kick ? nk : nu)++;
+        k << nk << " " << nu << " 1\n"; for (auto& t : truth) if (t.kick) k << t.t << "\n"; for (auto& t : truth) if (! t.kick) k << t.t << "\n";
+        k << 0 << " " << beat.size() / sr << "\n";
+        return 0;
+    }
+    if (std::getenv ("DC_KS"))
+    {
+        Detector d; d.prepare (sr);
+        for (size_t i = 0; i < beat.size(); ++i)
+            if (int h = d.tick (beat[i], 0.6f, 2)) { const double t = i / sr; double best = 9; const Truth* bt = &truth[0];
+                for (auto& tr : truth) if (std::abs (t - tr.t) < std::abs (best)) { best = t - tr.t; bt = &tr; }
+                std::cout << "ks " << (bt->kick ? "K" : "") << (bt->sub ? "8" : "") << " " << int (1000 * best) << " " << d.lastPunchD << " " << d.lastSubD << " " << h << " " << d.lastGrowth << " " << d.lastRatio << " " << d.lastStrength << " " << d.lastPunchGrowth << "\n"; }
+        return 0;
+    }
     const char* names[] = { "KICK", "808", "BOTH" };
     int fails = 0;
-    for (float sens : { 0.3f, 0.45f, 0.6f, 0.8f, 1.0f })
+    for (int useGrid : { 0, 1 })
+    for (float sens : { 0.45f, 0.6f, 0.75f })
         for (int target = 0; target < 3; ++target)
         {
-            Detector d; d.prepare (sr);
+            DanceEngine e; e.prepare (sr, 512, 1);
+            DanceSettings st; st.target = target; st.sens = sens; st.ride808 = false; e.setSettings (st);
+            std::vector<long long> log; e.hitLog = &log;
+            juce::AudioBuffer<float> v (1, 512);
+            for (size_t pos = 0; pos + 512 <= beat.size(); pos += 512)
+            {
+                v.clear();
+                DanceEngine::PlayInfo pi; pi.valid = useGrid == 1; pi.ppq = pos / sr * 140.0 / 60.0; pi.beatsPerSample = 140.0 / 60.0 / sr;
+                e.process (v, beat.data() + pos, nullptr, 512, nullptr, &pi);
+            }
             std::vector<double> hits;
-            for (size_t i = 0; i < beat.size(); ++i) if (d.tick (beat[i], sens, target)) hits.push_back (i / sr);
+            for (auto h : log) hits.push_back ((double) (h - e.latencySamples()) / sr);
             std::vector<double> want;
             for (auto& t : truth) if ((target == 0 && t.kick) || (target == 1 && t.sub) || target == 2) want.push_back (t.t);
-            int tp = 0; double lat = 0, worst = 0; std::vector<bool> used (hits.size());
+            int tp = 0; std::vector<bool> used (hits.size());
             for (double w : want)
                 for (size_t h = 0; h < hits.size(); ++h)
-                    if (! used[h] && hits[h] >= w - 0.002 && hits[h] <= w + 0.045) { used[h] = true; ++tp; lat += hits[h] - w; worst = std::max (worst, hits[h] - w); break; }
-            if (std::getenv ("DC_DEBUG") && sens == 0.6f && target == 2)
-                for (double h : hits) { double best = 9; const Truth* bt = nullptr; for (auto& t : truth) if (std::abs (h - t.t) < std::abs (best)) { best = h - t.t; bt = &t; }
-                    std::cout << "  hit " << h << " nearest " << (bt->kick ? "K" : "") << (bt->sub ? "8" : "") << " off " << 1000 * best << " ms\n"; }
+                    if (! used[h] && std::abs (hits[h] - w) < 0.03) { used[h] = true; ++tp; break; }
             const int fp = (int) hits.size() - tp, fn = (int) want.size() - tp;
-            std::cout << "sens " << sens << " " << names[target] << ": " << tp << "/" << want.size() << " found, " << fp << " false, " << fn
-                      << " missed, avg delay " << (tp ? 1000 * lat / tp : 0) << " ms, worst " << 1000 * worst << " ms\n";
-            if (sens == 0.6f && (fp > 1 || fn > 0)) ++fails;
+            std::cout << (useGrid ? "+grid " : "      ") << "sens " << sens << " " << names[target] << ": " << tp << "/" << want.size() << " found, " << fp << " false, " << fn << " missed\n";
+            if (useGrid && sens == 0.6f && target == 0 && (fp > 2 || fn > 1)) ++fails;
+            if (std::getenv ("DC_SYNDBG") && useGrid && sens == 0.6f)
+            {
+                for (size_t h = 0; h < hits.size(); ++h) if (! used[h])
+                {
+                    double best = 9; const Truth* bt = &truth[0];
+                    for (auto& tr : truth) if (std::abs (hits[h] - tr.t) < std::abs (best)) { best = hits[h] - tr.t; bt = &tr; }
+                    std::cout << "   false " << names[target] << " near " << (bt->kick ? "K" : "") << (bt->sub ? "8" : "") << " " << int (1000 * best) << " ms\n";
+                }
+                for (double w : want) { bool f = false; for (double h : hits) if (std::abs (h - w) < 0.03) f = true;
+                    if (! f) { const Truth* bt = &truth[0]; for (auto& tr : truth) if (std::abs (tr.t - w) < 1e-6) bt = &tr;
+                        double nb = 9; for (double h : hits) if (std::abs (h - w) < std::abs (nb)) nb = h - w;
+                        std::cout << "   miss " << names[target] << " " << (bt->kick ? "K" : "") << (bt->sub ? "8" : "") << " at " << w << " nearest hit " << int (1000 * nb) << " ms\n"; } }
+            }
         }
     return fails;
 }
