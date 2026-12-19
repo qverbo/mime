@@ -1,4 +1,5 @@
 #include "PossEditor.h"
+#include <algorithm>
 #include "BinaryData.h"
 
 using namespace possui;

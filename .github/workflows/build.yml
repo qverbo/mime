@@ -1,4 +1,4 @@
-name: Build MIME
+name: Build plugins
 
 on:
   push:
@@ -9,6 +9,9 @@ on:
 
 permissions:
   contents: write
+
+env:
+  VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('0.1.{0}', github.run_number) }}
 
 jobs:
   windows:
@@ -22,65 +25,85 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --target MIME_VST3 MIME_Standalone FilipinaRage_VST3 FilipinaRage_Standalone HexGate_VST3 HexGate_Standalone Possession_VST3 Possession_Standalone --parallel
 
+      - name: Installers
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc "/DVersion=$env:VERSION" "/DOnlyMime" installer\windows\qverbo-plugins.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $iscc "/DVersion=$env:VERSION" installer\windows\qverbo-plugins.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - name: Package
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item -Recurse "build/MIME_artefacts/Release/VST3/MIME.vst3" "dist/MIME.vst3"
-          Copy-Item "build/MIME_artefacts/Release/Standalone/MIME.exe" "dist/MIME Standalone.exe"
-          Copy-Item "README.md" "dist/README.md"
-          Compress-Archive -Path dist/* -DestinationPath MIME-Windows.zip
-          New-Item -ItemType Directory -Force -Path dist2 | Out-Null
-          Copy-Item -Recurse "build/FilipinaRage_artefacts/Release/VST3/FILIPINA RAGE.vst3" "dist2/FILIPINA RAGE.vst3"
-          Copy-Item "build/FilipinaRage_artefacts/Release/Standalone/FILIPINA RAGE.exe" "dist2/FILIPINA RAGE Standalone.exe"
-          Compress-Archive -Path dist2/* -DestinationPath FILIPINA-RAGE-Windows.zip
-          Copy-Item "build/FilipinaRage_artefacts/Release/VST3/FILIPINA RAGE.vst3/Contents/x86_64-win/FILIPINA RAGE.vst3" "FILIPINA-RAGE.vst3"
-          New-Item -ItemType Directory -Force -Path dist3 | Out-Null
-          Copy-Item -Recurse "build/HexGate_artefacts/Release/VST3/HEX GATE.vst3" "dist3/HEX GATE.vst3"
-          Copy-Item "build/HexGate_artefacts/Release/Standalone/HEX GATE.exe" "dist3/HEX GATE Standalone.exe"
-          Compress-Archive -Path dist3/* -DestinationPath HEX-GATE-Windows.zip
-          Copy-Item "build/HexGate_artefacts/Release/VST3/HEX GATE.vst3/Contents/x86_64-win/HEX GATE.vst3" "HEX-GATE.vst3"
-          New-Item -ItemType Directory -Force -Path dist4 | Out-Null
-          Copy-Item -Recurse "build/Possession_artefacts/Release/VST3/POSSESSION.vst3" "dist4/POSSESSION.vst3"
-          Copy-Item "build/Possession_artefacts/Release/Standalone/POSSESSION.exe" "dist4/POSSESSION Standalone.exe"
-          Compress-Archive -Path dist4/* -DestinationPath POSSESSION-Windows.zip
-          Copy-Item "build/Possession_artefacts/Release/VST3/POSSESSION.vst3/Contents/x86_64-win/POSSESSION.vst3" "POSSESSION.vst3"
-          # single-file .vst3 (the DLL inside the bundle) for drag-and-drop installs
-          Copy-Item "build/MIME_artefacts/Release/VST3/MIME.vst3/Contents/x86_64-win/MIME.vst3" "MIME.vst3"
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item dist-installers\*.exe out\
+          $plugs = @(
+            @{ t = "MIME";         n = "MIME";          f = "MIME" },
+            @{ t = "FilipinaRage"; n = "FILIPINA RAGE"; f = "FILIPINA-RAGE" },
+            @{ t = "HexGate";      n = "HEX GATE";      f = "HEX-GATE" },
+            @{ t = "Possession";   n = "POSSESSION";    f = "POSSESSION" }
+          )
+          foreach ($p in $plugs) {
+            $d = "zip-$($p.f)"
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+            Copy-Item -Recurse "build/$($p.t)_artefacts/Release/VST3/$($p.n).vst3" "$d/$($p.n).vst3"
+            Copy-Item "build/$($p.t)_artefacts/Release/Standalone/$($p.n).exe" "$d/$($p.n) Standalone.exe"
+            Compress-Archive -Path "$d/*" -DestinationPath "out/$($p.f)-Windows.zip"
+            Copy-Item "build/$($p.t)_artefacts/Release/VST3/$($p.n).vst3/Contents/x86_64-win/$($p.n).vst3" "out/$($p.f).vst3"
+          }
 
-      - name: Upload build
-        uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v5
         with:
-          name: MIME-Windows
-          path: |
-            MIME-Windows.zip
-            MIME.vst3
-            FILIPINA-RAGE-Windows.zip
-            HEX-GATE-Windows.zip
-            POSSESSION-Windows.zip
-            FILIPINA-RAGE.vst3
-            HEX-GATE-Windows.zip
-            POSSESSION-Windows.zip
-            HEX-GATE.vst3
-            POSSESSION.vst3
-            POSSESSION-Windows.zip
+          name: windows
+          path: out/*
 
-      - name: Publish release
-        if: github.event_name == 'push'
-        uses: softprops/action-gh-release@v2
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
+
+      - name: Build
+        run: cmake --build build --config Release --target MIME_VST3 MIME_AU FilipinaRage_VST3 FilipinaRage_AU HexGate_VST3 HexGate_AU Possession_VST3 Possession_AU --parallel 4
+
+      - name: Installers
+        run: installer/mac/build_pkg.sh "$VERSION" build out
+
+      - uses: actions/upload-artifact@v5
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v0.1.{0}', github.run_number) }}
-          name: MIME / FILIPINA RAGE / HEX GATE / POSSESSION ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v0.1.{0}', github.run_number) }}
+          name: macos
+          path: out/*.pkg
+
+  release:
+    if: github.event_name == 'push'
+    needs: [ windows, macos ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: dl
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: qverbo plugins v${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
           body: |
-            **Quickest:** download **MIME.vst3**, **FILIPINA-RAGE.vst3**, **HEX-GATE.vst3** or **POSSESSION.vst3** and drag them into `C:\Program Files\Common Files\VST3\`, then rescan plugins in FL Studio.
-            The zips contain the bundle versions plus standalone apps. See the README for sidechain setup.
-          files: |
-            MIME.vst3
-            FILIPINA-RAGE.vst3
-            HEX-GATE.vst3
-            POSSESSION.vst3
-            MIME-Windows.zip
-            FILIPINA-RAGE-Windows.zip
-            HEX-GATE-Windows.zip
-            POSSESSION-Windows.zip
+            ### Easiest: use an installer
+            **Windows:** `MIME-Windows-Setup.exe` (just MIME) or `qverbo-Plugins-Windows-Setup.exe` (pick any of the four).
+            If Windows shows "Windows protected your PC", click **More info → Run anyway** (the installer isn't code-signed).
+
+            **Mac:** `MIME-Mac-Installer.pkg` or `qverbo-Plugins-Mac-Installer.pkg`. Installs VST3 + AU (FL Studio, Ableton, Logic).
+            If macOS says it can't verify the developer, **right-click the .pkg → Open → Open**, or go to System Settings → Privacy & Security → **Open Anyway**.
+
+            Then rescan plugins in your DAW (FL Studio: Options → Manage plugins → Find installed plugins).
+
+            ### Manual (Windows)
+            Drag a single `.vst3` file into `C:\Program Files\Common Files\VST3\`. The `-Windows.zip` files hold the folder versions plus standalone apps.
+          files: dl/*
