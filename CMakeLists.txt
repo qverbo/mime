@@ -225,3 +225,52 @@ if(MIME_BUILD_CLI)
     target_compile_definitions(mime_cli PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1)
     target_link_libraries(mime_cli PRIVATE juce::juce_audio_formats juce::juce_dsp juce::juce_data_structures juce::juce_recommended_config_flags)
 endif()
+
+# ---------------------------------------------------------------- DANCE CHANCE!
+juce_add_binary_data(DanceAssets SOURCES
+    Resources/fonts/Michroma-Regular.ttf
+    Resources/fonts/JetBrainsMono-Medium.ttf)
+
+juce_add_plugin(DanceChance
+    COMPANY_NAME "qverbo"
+    COMPANY_WEBSITE "https://github.com/qverbo/mime"
+    BUNDLE_ID com.qverbo.dancechance
+    PLUGIN_MANUFACTURER_CODE Qvrb
+    PLUGIN_CODE Dnch
+    PRODUCT_NAME "DANCE CHANCE!"
+    FORMATS VST3 AU Standalone
+    IS_SYNTH FALSE
+    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_CATEGORIES Fx Dynamics)
+
+target_sources(DanceChance PRIVATE
+    Source/dance/DanceProcessor.cpp
+    Source/dance/DanceEditor.cpp
+    Source/dance/DanceEngine.cpp)
+
+target_compile_definitions(DanceChance PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_USE_MP3AUDIOFORMAT=1
+    JUCE_DISPLAY_SPLASH_SCREEN=0)
+
+target_link_libraries(DanceChance
+    PRIVATE
+        DanceAssets
+        juce::juce_audio_utils
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+
+if(MIME_BUILD_CLI)
+    juce_add_console_app(dance_cli PRODUCT_NAME "dance_cli")
+    target_sources(dance_cli PRIVATE tools/dance_cli.cpp Source/dance/DanceEngine.cpp)
+    target_compile_definitions(dance_cli PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(dance_cli PRIVATE juce::juce_audio_formats juce::juce_recommended_config_flags)
+endif()

@@ -6,9 +6,9 @@ VERSION="$1"; BUILD="$2"; OUT="$3"
 mkdir -p "$OUT"
 WORK="$(mktemp -d)"
 
-declare -a NAMES=("MIME" "FILIPINA RAGE" "HEX GATE" "POSSESSION")
-declare -a TARGETS=("MIME" "FilipinaRage" "HexGate" "Possession")
-declare -a IDS=("mime" "filipinarage" "hexgate" "possession")
+declare -a NAMES=("MIME" "FILIPINA RAGE" "HEX GATE" "POSSESSION" "DANCE CHANCE!")
+declare -a TARGETS=("MIME" "FilipinaRage" "HexGate" "Possession" "DanceChance")
+declare -a IDS=("mime" "filipinarage" "hexgate" "possession" "dancechance")
 
 component_pkgs=()
 for i in "${!NAMES[@]}"; do

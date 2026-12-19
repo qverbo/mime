@@ -23,7 +23,7 @@ jobs:
         run: cmake -B build -A x64
 
       - name: Build
-        run: cmake --build build --config Release --target MIME_VST3 MIME_Standalone FilipinaRage_VST3 FilipinaRage_Standalone HexGate_VST3 HexGate_Standalone Possession_VST3 Possession_Standalone --parallel
+        run: cmake --build build --config Release --target MIME_VST3 MIME_Standalone FilipinaRage_VST3 FilipinaRage_Standalone HexGate_VST3 HexGate_Standalone Possession_VST3 Possession_Standalone DanceChance_VST3 DanceChance_Standalone --parallel
 
       - name: Installers
         shell: pwsh
@@ -44,7 +44,8 @@ jobs:
             @{ t = "MIME";         n = "MIME";          f = "MIME" },
             @{ t = "FilipinaRage"; n = "FILIPINA RAGE"; f = "FILIPINA-RAGE" },
             @{ t = "HexGate";      n = "HEX GATE";      f = "HEX-GATE" },
-            @{ t = "Possession";   n = "POSSESSION";    f = "POSSESSION" }
+            @{ t = "Possession";   n = "POSSESSION";    f = "POSSESSION" },
+            @{ t = "DanceChance";  n = "DANCE CHANCE!"; f = "DANCE-CHANCE" }
           )
           foreach ($p in $plugs) {
             $d = "zip-$($p.f)"
@@ -69,7 +70,7 @@ jobs:
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
 
       - name: Build
-        run: cmake --build build --config Release --target MIME_VST3 MIME_AU FilipinaRage_VST3 FilipinaRage_AU HexGate_VST3 HexGate_AU Possession_VST3 Possession_AU --parallel 4
+        run: cmake --build build --config Release --target MIME_VST3 MIME_AU FilipinaRage_VST3 FilipinaRage_AU HexGate_VST3 HexGate_AU Possession_VST3 Possession_AU DanceChance_VST3 DanceChance_AU --parallel 4
 
       - name: Installers
         run: installer/mac/build_pkg.sh "$VERSION" build out
@@ -96,7 +97,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           body: |
             ### Easiest: use an installer
-            **Windows:** `MIME-Windows-Setup.exe` (just MIME) or `qverbo-Plugins-Windows-Setup.exe` (pick any of the four).
+            **Windows:** `MIME-Windows-Setup.exe` (just MIME) or `qverbo-Plugins-Windows-Setup.exe` (pick any of the five).
             If Windows shows "Windows protected your PC", click **More info → Run anyway** (the installer isn't code-signed).
 
             **Mac:** `MIME-Mac-Installer.pkg` or `qverbo-Plugins-Mac-Installer.pkg`. Installs VST3 + AU (FL Studio, Ableton, Logic).

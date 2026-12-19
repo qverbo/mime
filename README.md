@@ -114,3 +114,24 @@ Effects for vocal layers. Put one on each layer track, pick its **role** (Double
 - **Beat:** drag the beat file onto POSSESSION (or LOAD BEAT) and presets adapt to it.
 - **Lead vocal:** route the lead into POSSESSION's sidechain (same routing as FILIPINA RAGE). The layer ducks while the lead sings, spreads wider around it (**Bloom**), and the ghost tail fills the gaps when the lead stops.
 - **REGEN / lock / MORE LIKE THIS** work like MIME. Presets are level-matched so you can compare them fairly.
+
+---
+
+# DANCE CHANCE!
+
+Makes your vocal dance with the drums. Put it **last on your main vocal track**. It finds the kicks and 808s in your beat and, on every hit, moves the vocal: the classic dance-music duck, plus crush, drive, filter dip, chop and tape-warp.
+
+**Give it the beat (pick one):**
+- **Sidechain (most accurate):** select your **beat's** mixer track, right-click the arrow at the bottom of the **vocal** track → **Sidechain to this track**. Then in DANCE CHANCE!'s wrapper (gear icon) → **Processing**, set the sidechain input to the beat's track, and press **SIDECHAIN**. If your drums are on their own track, sidechain just that.
+- **Upload:** press **UPLOAD BEAT** and pick the beat file (WAV, AIFF, FLAC, MP3). It learns the beat's kick/808 pattern (2 bars, shown as the strip under the scope: green = kick, pink = 808) and plays it in time with your song. The beat file should start on bar 1 of your project.
+
+**Then:**
+- **REACT TO:** KICK, 808 or BOTH. **Hits:** every hit, every 2nd or every 4th.
+- **Presets:** six cards, each from a different style (Club Pump, Hyperpop Crunch, Rage Slam, Jersey Chop, Underwater, Tape Wobble, Glitch Kiss, Phonk Smash, Sub Ride, Rave Gate, Melt, Breathing Room). **REGENERATE** rolls six new ones. Release times lock to your project tempo.
+- **What a hit does:** Duck (dB of dip), Crush, Drive, Filter, Chop, Warp (pitch bend).
+- **Hit shape:** Attack, Hold, Release, Curve (low = the dip lingers, high = snaps back). **808 RIDE** keeps the dip down for as long as the 808 rings.
+- **TAP** fires a hit by hand to test sounds with no beat.
+
+**How the detection works:** it splits the beat into sub (28-65 Hz), punch (65-160 Hz) and click (2-7 kHz) bands and watches for sudden jumps in loudness (in dB, so quiet intros and loud drops behave the same). A hit has to stand out from the recent background, swells and soft bass notes are rejected, and a short masking window stops kick/808 beating from double-firing. About 10 ms after each hit it checks which band the energy landed in, to tell a kick from an 808 from both together. The plugin reports 36 ms of latency (FL Studio compensates automatically) so that decision time doesn't make the dip late.
+
+Raise **Sensitivity** if quiet kicks are missed; lower it if hats or snares sneak through. `tools/dance_cli.cpp` is the detector test (a synthetic beat with a quiet intro, a bass line, snares, hats, solo 808s, kick+808 hits and an 808 glide).

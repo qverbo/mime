@@ -43,6 +43,7 @@ Name: "mime"; Description: "MIME  (beat-reading vocal saturation)"; Types: custo
 Name: "rage"; Description: "FILIPINA RAGE  (808 / kick crunch)"
 Name: "hex";  Description: "HEX GATE  (vocal glitcher)"
 Name: "poss"; Description: "POSSESSION  (vocal layer effects)"
+Name: "dance"; Description: "DANCE CHANCE!  (kick / 808 sidechain moves for vocals)"
 #endif
 
 [Files]
@@ -51,6 +52,7 @@ Source: "{#Root}\MIME_artefacts\Release\VST3\MIME.vst3\*"; DestDir: "{commoncf64
 Source: "{#Root}\FilipinaRage_artefacts\Release\VST3\FILIPINA RAGE.vst3\*"; DestDir: "{commoncf64}\VST3\FILIPINA RAGE.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion; Components: rage
 Source: "{#Root}\HexGate_artefacts\Release\VST3\HEX GATE.vst3\*"; DestDir: "{commoncf64}\VST3\HEX GATE.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion; Components: hex
 Source: "{#Root}\Possession_artefacts\Release\VST3\POSSESSION.vst3\*"; DestDir: "{commoncf64}\VST3\POSSESSION.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion; Components: poss
+Source: "{#Root}\DanceChance_artefacts\Release\VST3\DANCE CHANCE!.vst3\*"; DestDir: "{commoncf64}\VST3\DANCE CHANCE!.vst3"; Flags: recursesubdirs createallsubdirs ignoreversion; Components: dance
 #endif
 
 [InstallDelete]
@@ -60,6 +62,7 @@ Type: files; Name: "{commoncf64}\VST3\MIME.vst3"; Components: mime
 Type: files; Name: "{commoncf64}\VST3\FILIPINA-RAGE.vst3"; Components: rage
 Type: files; Name: "{commoncf64}\VST3\HEX-GATE.vst3"; Components: hex
 Type: files; Name: "{commoncf64}\VST3\POSSESSION.vst3"; Components: poss
+Type: files; Name: "{commoncf64}\VST3\DANCE-CHANCE.vst3"; Components: dance
 #endif
 
 [Messages]
